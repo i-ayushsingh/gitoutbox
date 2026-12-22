@@ -86,18 +86,16 @@ GitOutbox operates under a strict, non-destructive safety contract:
 
 ## 6. Screenshots
 
-* **Main Window & Changes Staging**
-  ![Main Window](assets/screenshots/main-window.png)
-* **Schedule Composer Dialog**
-  ![Scheduling](assets/screenshots/scheduling.png)
-* **Commit Templates Editor**
-  ![Templates](assets/screenshots/templates.png)
-* **Durable Activity Log**
-  ![Activity](assets/screenshots/activity.png)
-* **Settings & Recovery Policies**
-  ![Settings](assets/screenshots/settings.png)
-* **System Tray Context Menu**
-  ![Tray](assets/screenshots/tray.png)
+* **Main Window — Empty State**
+  ![GitOutbox Empty State](assets/screenshots/empty-state.png)
+* **Workflow Overview — Prepare & Ship on Your Schedule**
+  ![GitOutbox Workflow Overview v2](assets/linkedin/gitoutbox-linkedin-landscape-1200x627-v2.png)
+* **Settings — Scheduler UX & Diagnostics**
+  ![GitOutbox Scheduler Settings](assets/screenshots/scheduler-settings.png)
+* **Workflow Overview — From Bursty Work to Intentional Delivery**
+  ![GitOutbox Workflow Overview v3](assets/linkedin/gitoutbox-linkedin-landscape-1200x627-v3.png)
+* **Schedule Composer — Multi-Day Draft Scheduling**
+  ![GitOutbox Schedule Composer](assets/screenshots/schedule-draft-modal.png)
 
 ---
 
