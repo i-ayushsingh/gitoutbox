@@ -61,47 +61,69 @@ fn to_dto(c: &core::Change) -> ChangeDto {
 
 #[tauri::command]
 pub async fn git_check() -> GitCheck {
-    if !core::check_git_installed() {
-        return GitCheck {
-            installed: false,
-            version: None,
-            user_name: None,
-            user_email: None,
-            git_path: None,
-            default_branch: None,
-        };
-    }
-    let version = core::git_version().ok();
-    let identity = core::git_identity().unwrap_or(core::GitIdentity { name: None, email: None });
-    let git_path = core::git_executable_path();
-    let default_branch = core::git_default_branch();
-    GitCheck {
-        installed: true,
-        version,
-        user_name: identity.name,
-        user_email: identity.email,
-        git_path,
-        default_branch,
-    }
-}
-
-#[tauri::command]
-pub async fn inspect_repository(path: String) -> Result<RepoStatus, String> {
-    let p = Path::new(&path);
-    let info = core::inspect_repository(p).map_err(|e| e.to_string())?;
-    let changes = core::get_status(p).map_err(|e| e.to_string())?;
-    Ok(RepoStatus {
-        path,
-        current_branch: info.current_branch,
-        operation_in_progress: info.operation_in_progress,
-        changes: changes.iter().map(to_dto).collect(),
+    tauri::async_runtime::spawn_blocking(|| {
+        if !core::check_git_installed() {
+            return GitCheck {
+                installed: false,
+                version: None,
+                user_name: None,
+                user_email: None,
+                git_path: None,
+                default_branch: None,
+            };
+        }
+        let version = core::git_version().ok();
+        let identity = core::git_identity().unwrap_or(core::GitIdentity {
+            name: None,
+            email: None,
+        });
+        let git_path = core::git_executable_path();
+        let default_branch = core::git_default_branch();
+        GitCheck {
+            installed: true,
+            version,
+            user_name: identity.name,
+            user_email: identity.email,
+            git_path,
+            default_branch,
+        }
+    })
+    .await
+    .unwrap_or(GitCheck {
+        installed: false,
+        version: None,
+        user_name: None,
+        user_email: None,
+        git_path: None,
+        default_branch: None,
     })
 }
 
 #[tauri::command]
+pub async fn inspect_repository(path: String) -> Result<RepoStatus, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let p = Path::new(&path);
+        let info = core::inspect_repository(p).map_err(|e| e.to_string())?;
+        let changes = core::get_status(p).map_err(|e| e.to_string())?;
+        Ok(RepoStatus {
+            path,
+            current_branch: info.current_branch,
+            operation_in_progress: info.operation_in_progress,
+            changes: changes.iter().map(to_dto).collect(),
+        })
+    })
+    .await
+    .map_err(|e| format!("Task join error: {e}"))?
+}
+
+#[tauri::command]
 pub async fn get_status(path: String) -> Result<Vec<ChangeDto>, String> {
-    let changes = core::get_status(Path::new(&path)).map_err(|e| e.to_string())?;
-    Ok(changes.iter().map(to_dto).collect())
+    tauri::async_runtime::spawn_blocking(move || {
+        let changes = core::get_status(Path::new(&path)).map_err(|e| e.to_string())?;
+        Ok(changes.iter().map(to_dto).collect())
+    })
+    .await
+    .map_err(|e| format!("Task join error: {e}"))?
 }
 
 #[derive(Serialize)]
@@ -113,7 +135,10 @@ pub struct AddRepositoryResult {
 }
 
 #[tauri::command]
-pub async fn add_repository(db: State<'_, Db>, path: String) -> Result<AddRepositoryResult, String> {
+pub async fn add_repository(
+    db: State<'_, Db>,
+    path: String,
+) -> Result<AddRepositoryResult, String> {
     let p = Path::new(&path);
     // Validate it is a real work tree before persisting.
     core::inspect_repository(p).map_err(|e| e.to_string())?;
@@ -130,7 +155,10 @@ pub async fn add_repository(db: State<'_, Db>, path: String) -> Result<AddReposi
         .find(|r| r.path == path);
     let repository = db.add_repository(&path, &name).map_err(|e| e.to_string())?;
     let already_exists = existing.map(|e| e.id == repository.id).unwrap_or(false);
-    Ok(AddRepositoryResult { repository, already_exists })
+    Ok(AddRepositoryResult {
+        repository,
+        already_exists,
+    })
 }
 
 #[tauri::command]
@@ -139,13 +167,20 @@ pub async fn list_repositories(db: State<'_, Db>) -> Result<Vec<Repository>, Str
 }
 
 #[tauri::command]
-pub async fn remove_repository(db: State<'_, Db>, id: i64) -> Result<(), String> {
-    db.remove_repository(id).map_err(|e| e.to_string())
+pub async fn remove_repository(
+    db: State<'_, Db>,
+    locks: State<'_, crate::ExecutionLocks>,
+    id: i64,
+) -> Result<(), String> {
+    db.remove_repository(id).map_err(|e| e.to_string())?;
+    locks.remove_lock(id);
+    Ok(())
 }
 
-#[tauri::command]
+#[tauri::command(rename_all = "snake_case")]
 pub async fn count_draft_items(db: State<'_, Db>, repository_id: i64) -> Result<i64, String> {
-    db.count_draft_items(repository_id).map_err(|e| e.to_string())
+    db.count_draft_items(repository_id)
+        .map_err(|e| e.to_string())
 }
 
 // --- Phase 2: draft commits (durable queue persistence) ---
@@ -157,27 +192,43 @@ pub struct TemplateDto {
 }
 
 fn template_to_dto(t: crate::db::Template) -> TemplateDto {
-    TemplateDto { name: t.name, template: t.template }
+    TemplateDto {
+        name: t.name,
+        template: t.template,
+    }
 }
 
 #[tauri::command]
 pub async fn list_templates(db: State<'_, Db>) -> Result<Vec<TemplateDto>, String> {
-    db.list_templates().map(|ts| ts.into_iter().map(template_to_dto).collect()).map_err(|e| e.to_string())
+    db.list_templates()
+        .map(|ts| ts.into_iter().map(template_to_dto).collect())
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub async fn create_template(db: State<'_, Db>, name: String, template: String) -> Result<(), String> {
-    db.create_template(&name, &template).map_err(|e| e.to_string())
+pub async fn create_template(
+    db: State<'_, Db>,
+    name: String,
+    template: String,
+) -> Result<(), String> {
+    db.create_template(&name, &template)
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub async fn update_template(db: State<'_, Db>, name: String, template: String) -> Result<(), String> {
-    db.update_template(&name, &template).map_err(|e| e.to_string())
+pub async fn update_template(
+    db: State<'_, Db>,
+    name: String,
+    template: String,
+) -> Result<(), String> {
+    db.update_template(&name, &template)
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command(rename_all = "snake_case")]
 pub async fn duplicate_template(db: State<'_, Db>, source_name: String) -> Result<String, String> {
-    db.duplicate_template(&source_name).map_err(|e| e.to_string())
+    db.duplicate_template(&source_name)
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -230,7 +281,11 @@ pub struct FileConflictDto {
 }
 
 fn item_file_to_dto(f: crate::db::QueueItemFile) -> QueueItemFileDto {
-    QueueItemFileDto { path: f.path, original_path: f.original_path, change_type: f.change_type }
+    QueueItemFileDto {
+        path: f.path,
+        original_path: f.original_path,
+        change_type: f.change_type,
+    }
 }
 
 fn item_to_dto(i: crate::db::QueueItem) -> QueueItemDto {
@@ -260,8 +315,14 @@ pub async fn create_queue_item(
     title: String,
     commit_message: String,
 ) -> Result<i64, String> {
-    db.create_queue_item(repository_id, &target_branch, &title, &commit_message, &files)
-        .map_err(|e| e.to_string())
+    db.create_queue_item(
+        repository_id,
+        &target_branch,
+        &title,
+        &commit_message,
+        &files,
+    )
+    .map_err(|e| e.to_string())
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -272,28 +333,43 @@ pub async fn batch_create_queue_items(
     items: Vec<crate::db::BatchItem>,
 ) -> Result<BatchResultDto, String> {
     db.batch_create_queue_items(repository_id, &target_branch, &items)
-        .map(|r| BatchResultDto { created_ids: r.created_ids, count: r.count })
+        .map(|r| BatchResultDto {
+            created_ids: r.created_ids,
+            count: r.count,
+        })
         .map_err(|e| e.to_string())
 }
 
 #[tauri::command(rename_all = "snake_case")]
 pub async fn get_queue_item(db: State<'_, Db>, id: i64) -> Result<QueueItemDto, String> {
-    db.get_queue_item(id).map(item_to_dto).map_err(|e| e.to_string())
+    db.get_queue_item(id)
+        .map(item_to_dto)
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub async fn list_queue_items(db: State<'_, Db>, repository_id: i64) -> Result<Vec<QueueItemDto>, String> {
+pub async fn list_queue_items(
+    db: State<'_, Db>,
+    repository_id: i64,
+) -> Result<Vec<QueueItemDto>, String> {
     db.list_queue_items(repository_id)
         .map(|is| is.into_iter().map(item_to_dto).collect())
         .map_err(|e| e.to_string())
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub async fn list_assigned_files(db: State<'_, Db>, repository_id: i64) -> Result<Vec<AssignedFileDto>, String> {
+pub async fn list_assigned_files(
+    db: State<'_, Db>,
+    repository_id: i64,
+) -> Result<Vec<AssignedFileDto>, String> {
     db.list_assigned_files(repository_id)
         .map(|fs| {
             fs.into_iter()
-                .map(|(path, item_id, commit_message)| AssignedFileDto { path, item_id, commit_message })
+                .map(|(path, item_id, commit_message)| AssignedFileDto {
+                    path,
+                    item_id,
+                    commit_message,
+                })
                 .collect()
         })
         .map_err(|e| e.to_string())
@@ -325,7 +401,8 @@ pub async fn update_queue_item(
     title: String,
     commit_message: String,
 ) -> Result<(), String> {
-    db.update_queue_item(id, &title, &commit_message).map_err(|e| e.to_string())
+    db.update_queue_item(id, &title, &commit_message)
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -348,7 +425,10 @@ pub async fn remove_queue_item(db: State<'_, Db>, id: i64) -> Result<(), String>
 #[tauri::command(rename_all = "snake_case")]
 pub async fn open_app_data_dir(app_handle: tauri::AppHandle) -> Result<(), String> {
     use tauri::Manager;
-    let dir = app_handle.path().app_data_dir().map_err(|e| e.to_string())?;
+    let dir = app_handle
+        .path()
+        .app_data_dir()
+        .map_err(|e| e.to_string())?;
     #[cfg(target_os = "windows")]
     {
         std::process::Command::new("explorer")
@@ -363,12 +443,26 @@ pub async fn open_app_data_dir(app_handle: tauri::AppHandle) -> Result<(), Strin
     }
 }
 
-/// Open a directory in Windows Explorer. Uses argument array (no shell
-/// concatenation). Paths with spaces and Unicode work correctly.
+/// Open a registered repository directory in Windows Explorer.
+/// Rejects arbitrary unregistered paths or non-directories.
 #[tauri::command]
-pub async fn open_in_explorer(path: String) -> Result<(), String> {
+pub async fn open_in_explorer(db: State<'_, Db>, path: String) -> Result<(), String> {
+    let supplied =
+        std::fs::canonicalize(&path).map_err(|e| format!("Directory is unavailable: {e}"))?;
+    if !supplied.is_dir() {
+        return Err("Path is not a directory".to_string());
+    }
+    let repos = db.list_repositories().map_err(|e| e.to_string())?;
+    let is_registered = repos.iter().any(|r| {
+        std::fs::canonicalize(&r.path)
+            .map(|p| p == supplied)
+            .unwrap_or(false)
+    });
+    if !is_registered {
+        return Err("Refusing to open unregistered path".to_string());
+    }
     std::process::Command::new("explorer.exe")
-        .arg(&path)
+        .arg(&supplied)
         .spawn()
         .map_err(|e| format!("Failed to open Explorer: {}", e))?;
     Ok(())
@@ -389,16 +483,21 @@ pub async fn schedule_items(
     assignments: Vec<ScheduleAssignmentInput>,
     repo_path: String,
 ) -> Result<(), String> {
-    let pairs: Vec<(i64, i64)> = assignments.iter().map(|a| (a.item_id, a.scheduled_time)).collect();
-    db.schedule_items_with_fingerprints(repository_id, &pairs, &repo_path)
-        .map_err(|e| e.to_string())
+    let db = db.inner().clone();
+    let pairs: Vec<(i64, i64)> = assignments
+        .iter()
+        .map(|a| (a.item_id, a.scheduled_time))
+        .collect();
+    tauri::async_runtime::spawn_blocking(move || {
+        db.schedule_items_with_fingerprints(repository_id, &pairs, &repo_path)
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("Task join error: {e}"))?
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub async fn unschedule_items(
-    db: State<'_, Db>,
-    item_ids: Vec<i64>,
-) -> Result<(), String> {
+pub async fn unschedule_items(db: State<'_, Db>, item_ids: Vec<i64>) -> Result<(), String> {
     db.unschedule_items(&item_ids).map_err(|e| e.to_string())
 }
 
@@ -457,8 +556,12 @@ fn activity_to_dto(e: crate::db::ActivityEvent) -> ActivityEventDto {
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub async fn list_activity_events(db: State<'_, Db>, limit: Option<i64>) -> Result<Vec<ActivityEventDto>, String> {
-    db.list_activity_events(limit.unwrap_or(100))
+pub async fn list_activity_events(
+    db: State<'_, Db>,
+    limit: Option<i64>,
+) -> Result<Vec<ActivityEventDto>, String> {
+    let bounded = limit.unwrap_or(100).clamp(1, 1000);
+    db.list_activity_events(bounded)
         .map(|es| es.into_iter().map(activity_to_dto).collect())
         .map_err(|e| e.to_string())
 }
@@ -484,7 +587,13 @@ pub async fn execute_item(
     item_id: i64,
     repository_path: String,
 ) -> Result<String, String> {
-    crate::execution::execute_item(&db, &locks, item_id, &repository_path)
+    let db = db.inner().clone();
+    let locks = locks.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::execution::execute_item(&db, &locks, item_id, &repository_path)
+    })
+    .await
+    .map_err(|e| format!("Task join error: {e}"))?
 }
 
 /// Execute a push-at-end batch through the shared Phase 4 orchestration.
@@ -495,16 +604,19 @@ pub async fn execute_batch(
     item_ids: Vec<i64>,
     repository_path: String,
 ) -> Result<Vec<(i64, String)>, String> {
-    crate::execution::execute_batch(&db, &locks, &item_ids, &repository_path)
+    let db = db.inner().clone();
+    let locks = locks.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::execution::execute_batch(&db, &locks, &item_ids, &repository_path)
+    })
+    .await
+    .map_err(|e| format!("Task join error: {e}"))?
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub async fn reschedule_item(
-    db: State<'_, Db>,
-    item_id: i64,
-    new_time: i64,
-) -> Result<(), String> {
-    db.reschedule_item(item_id, new_time).map_err(|e| e.to_string())
+pub async fn reschedule_item(db: State<'_, Db>, item_id: i64, new_time: i64) -> Result<(), String> {
+    db.reschedule_item(item_id, new_time)
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -513,16 +625,51 @@ pub async fn capture_fingerprints(
     item_id: i64,
     repository_path: String,
 ) -> Result<(), String> {
-    use gitoutbox_core::executor;
+    let db = db.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        use gitoutbox_core::executor;
 
-    let repo_root = std::path::Path::new(&repository_path);
-    let file_details = db.get_item_file_details(item_id).map_err(|e| e.to_string())?;
-    let paths: Vec<String> = file_details.iter().map(|f| f.path.clone()).collect();
-    let change_types: Vec<String> = file_details.iter().map(|f| f.change_type.clone()).collect();
-    let original_paths: Vec<Option<String>> = file_details.iter().map(|f| f.original_path.clone()).collect();
-    let fps = executor::compute_fingerprints(repo_root, &paths, &change_types, &original_paths);
-    let stored: Vec<Option<String>> = fps.iter().map(|f| f.as_ref().map(|fp| fp.to_stored())).collect();
-    db.capture_fingerprints_str(item_id, &stored).map_err(|e| e.to_string())
+        let context = db
+            .get_queue_item_context(item_id)
+            .map_err(|e| e.to_string())?;
+        let persisted = std::fs::canonicalize(&context.repository.path)
+            .map_err(|e| format!("Persisted repository is unavailable: {e}"))?;
+        let supplied = std::fs::canonicalize(&repository_path)
+            .map_err(|e| format!("Supplied repository is unavailable: {e}"))?;
+        if persisted != supplied {
+            return Err("Repository identity mismatch".to_string());
+        }
+        let file_details = db
+            .get_item_file_details(item_id)
+            .map_err(|e| e.to_string())?;
+        let fp_details: Vec<gitoutbox_core::git::FileForFingerprint> = file_details
+            .iter()
+            .map(|f| gitoutbox_core::git::FileForFingerprint {
+                path: f.path.clone(),
+                change_type: f.change_type.clone(),
+                original_path: f.original_path.clone(),
+            })
+            .collect();
+        let expected_paths = executor::expected_index_paths(&fp_details);
+        executor::validate_all_paths(&supplied, &expected_paths)
+            .map_err(|e| format!("Path validation failed: {e}"))?;
+        let paths: Vec<String> = file_details.iter().map(|f| f.path.clone()).collect();
+        let change_types: Vec<String> =
+            file_details.iter().map(|f| f.change_type.clone()).collect();
+        let original_paths: Vec<Option<String>> = file_details
+            .iter()
+            .map(|f| f.original_path.clone())
+            .collect();
+        let fps = executor::compute_fingerprints(&supplied, &paths, &change_types, &original_paths);
+        let stored: Vec<Option<String>> = fps
+            .iter()
+            .map(|f| f.as_ref().map(|fp| fp.to_stored()))
+            .collect();
+        db.capture_fingerprints_str(item_id, &stored)
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("Task join error: {e}"))?
 }
 
 #[tauri::command]
@@ -535,7 +682,8 @@ pub async fn set_missed_schedule_policy(db: State<'_, Db>, policy: String) -> Re
     if !["run_immediately", "skip", "ask", "redistribute"].contains(&policy.as_str()) {
         return Err(format!("Invalid missed schedule policy: {policy}"));
     }
-    db.set_missed_schedule_policy(&policy).map_err(|e| e.to_string())
+    db.set_missed_schedule_policy(&policy)
+        .map_err(|e| e.to_string())
 }
 
 #[derive(serde::Deserialize)]
@@ -568,8 +716,12 @@ pub struct ScheduleAssignmentDto {
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub async fn compute_schedule(input: GenerateScheduleInput) -> Result<Vec<ScheduleAssignmentDto>, String> {
-    use gitoutbox_core::scheduler::{ScheduleMode, Distribution, DayConfig, ScheduleInput, generate_schedule};
+pub async fn compute_schedule(
+    input: GenerateScheduleInput,
+) -> Result<Vec<ScheduleAssignmentDto>, String> {
+    use gitoutbox_core::scheduler::{
+        generate_schedule, DayConfig, Distribution, ScheduleInput, ScheduleMode,
+    };
 
     let mode = match input.mode.as_str() {
         "exact" => ScheduleMode::Exact,
@@ -583,12 +735,16 @@ pub async fn compute_schedule(input: GenerateScheduleInput) -> Result<Vec<Schedu
         "variable" => Distribution::Variable,
         _ => return Err(format!("Invalid distribution: {}", input.distribution)),
     };
-    let days = input.days.into_iter().map(|d| DayConfig {
-        day_start: d.day_start,
-        window_start_offset: d.window_start_offset,
-        window_end_offset: d.window_end_offset,
-        item_count: d.item_count,
-    }).collect();
+    let days = input
+        .days
+        .into_iter()
+        .map(|d| DayConfig {
+            day_start: d.day_start,
+            window_start_offset: d.window_start_offset,
+            window_end_offset: d.window_end_offset,
+            item_count: d.item_count,
+        })
+        .collect();
 
     let schedule_input = ScheduleInput {
         mode,
@@ -605,15 +761,20 @@ pub async fn compute_schedule(input: GenerateScheduleInput) -> Result<Vec<Schedu
     };
 
     let output = generate_schedule(&schedule_input).map_err(|e| e.to_string())?;
-    Ok(output.assignments.into_iter().map(|a| ScheduleAssignmentDto {
-        item_index: a.item_index,
-        scheduled_time: a.scheduled_time,
-    }).collect())
+    Ok(output
+        .assignments
+        .into_iter()
+        .map(|a| ScheduleAssignmentDto {
+            item_index: a.item_index,
+            scheduled_time: a.scheduled_time,
+        })
+        .collect())
 }
 
 #[tauri::command(rename_all = "snake_case")]
 pub async fn count_scheduled_items(db: State<'_, Db>, repository_id: i64) -> Result<i64, String> {
-    db.count_scheduled_items(repository_id).map_err(|e| e.to_string())
+    db.count_scheduled_items(repository_id)
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -623,17 +784,23 @@ pub async fn retry_paused_items(
     item_ids: Vec<i64>,
     repository_path: String,
 ) -> Result<(), String> {
-    let mut errors = Vec::new();
-    for id in item_ids {
-        if let Err(err) = crate::execution::execute_item(&db, &locks, id, &repository_path) {
-            errors.push(format!("Item {id}: {err}"));
+    let db = db.inner().clone();
+    let locks = locks.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut errors = Vec::new();
+        for id in item_ids {
+            if let Err(err) = crate::execution::execute_item(&db, &locks, id, &repository_path) {
+                errors.push(format!("Item {id}: {err}"));
+            }
         }
-    }
-    if errors.is_empty() {
-        Ok(())
-    } else {
-        Err(errors.join("; "))
-    }
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            Err(errors.join("; "))
+        }
+    })
+    .await
+    .map_err(|e| format!("Task join error: {e}"))?
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -650,7 +817,10 @@ pub async fn set_app_preferences(
     if prefs.autostart != prev.autostart {
         sync_windows_autostart(prefs.autostart)?;
     }
-    db.set_app_preferences(&prefs).map_err(|e| e.to_string())
+    db.set_app_preferences(&prefs).map_err(|e| e.to_string())?;
+    crate::CLOSE_TO_TRAY.store(prefs.close_to_tray, std::sync::atomic::Ordering::Relaxed);
+    crate::MINIMIZE_TO_TRAY.store(prefs.minimize_to_tray, std::sync::atomic::Ordering::Relaxed);
+    Ok(())
 }
 
 #[cfg(target_os = "windows")]
@@ -662,10 +832,23 @@ fn sync_windows_autostart(enabled: bool) -> Result<(), String> {
     let mut cmd = std::process::Command::new("reg.exe");
     cmd.creation_flags(CREATE_NO_WINDOW);
     if enabled {
-        let exe = std::env::current_exe().map_err(|e| format!("Failed to resolve executable path: {e}"))?;
+        let exe = std::env::current_exe()
+            .map_err(|e| format!("Failed to resolve executable path: {e}"))?;
         let quoted = format!("\"{}\"", exe.display());
-        cmd.args(["ADD", RUN_KEY, "/v", "GitOutbox", "/t", "REG_SZ", "/d", &quoted, "/f"]);
-        let out = cmd.output().map_err(|e| format!("Failed to run reg.exe: {e}"))?;
+        cmd.args([
+            "ADD",
+            RUN_KEY,
+            "/v",
+            "GitOutbox",
+            "/t",
+            "REG_SZ",
+            "/d",
+            &quoted,
+            "/f",
+        ]);
+        let out = cmd
+            .output()
+            .map_err(|e| format!("Failed to run reg.exe: {e}"))?;
         if !out.status.success() {
             let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
             return Err(format!("Failed to enable autostart: {stderr}"));
@@ -695,7 +878,10 @@ pub async fn set_scheduler_paused(
 ) -> Result<bool, String> {
     SCHEDULER_PAUSED.store(paused, Ordering::Relaxed);
     db.set_scheduler_paused(paused).map_err(|e| e.to_string())?;
-    let _ = tray_pause.0.set_text(if paused { "Resume Scheduler" } else { "Pause Scheduler" });
+    let _ = tray_pause.0.set_text(if paused {
+        "Resume Scheduler"
+    } else {
+        "Pause Scheduler"
+    });
     Ok(paused)
 }
-

@@ -7,10 +7,11 @@ Thank you for your interest in contributing to GitOutbox! This document outlines
 ## Repository Structure
 
 GitOutbox is organized as a cargo workspace containing the Tauri application shell and a core Rust library:
-* **[src/](file:///c:/Projects/Gitlater/src)**: React + TypeScript frontend code.
-* **[src-tauri/](file:///c:/Projects/Gitlater/src-tauri)**: Tauri application configuration, desktop integration hooks, tray management, and SQLite database persistence.
-* **[crates/gitoutbox-core/](file:///c:/Projects/Gitlater/crates/gitoutbox-core)**: Pure-standard Rust library containing all logic for Git CLI interaction, scheduling algorithms, and preflight safety checks. This crate has no native system dependencies.
-* **[tests/](file:///c:/Projects/Gitlater/tests)**: Node.js TSX integration and React hook-order lifecycle tests.
+* **[src/](src/)**: React + TypeScript frontend code.
+* **[src-tauri/](src-tauri/)**: Tauri application configuration, desktop integration hooks, tray management, and SQLite database persistence.
+* **[crates/gitoutbox-core/](crates/gitoutbox-core/)**: Pure-standard Rust library containing all logic for Git CLI interaction, scheduling algorithms, and preflight safety checks. This crate has no native system dependencies.
+* **[tests/](tests/)**: Frontend unit, component, and lifecycle tests.
+* **[tools/demo-data/](tools/demo-data/README.md)**: Isolated dev/QA SQLite seed utility (always pass `--db <temp.db>`).
 
 ---
 
@@ -81,7 +82,7 @@ All contributions modifying Git staging or execution must adhere strictly to the
 
 ## Pull Request Guidelines
 
-1. **Format**: Format Rust code with `cargo fmt` and TypeScript files with Prettier.
-2. **Lint**: Ensure `cargo check` and `tsc --noEmit` compile without warnings.
-3. **Branching**: Commit your changes to a feature branch (`feature/your-change`) and open a pull request against `main`.
-4. **Testing**: Write unit or integration tests for new features. Ensure existing tests continue to pass.
+1. **Format**: Run `cargo fmt --all -- --check` and `npm run format:check`.
+2. **Lint**: Run `cargo clippy --workspace --all-targets --no-deps`, `npm run lint`, and `npm run typecheck`.
+3. **Branching**: Commit your changes to a feature branch (`feature/your-change`) and open a pull request against `main` or `next`.
+4. **Testing**: Run `cargo test --workspace --no-fail-fast` and `npm test` (or `npm run check`). Write unit or integration tests for new features.

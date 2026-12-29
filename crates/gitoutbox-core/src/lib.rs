@@ -4,16 +4,15 @@
 //! Tauri/MSVC toolchain. The local Git CLI is the source of truth; every Git
 //! command is built as an argument array (never shell string concatenation).
 
-pub mod git;
 pub mod change;
-pub mod template;
-pub mod scheduler;
 pub mod executor;
+pub mod git;
+pub mod scheduler;
+pub mod template;
 
-pub use change::{Change, ChangeType, parse_status};
+pub use change::{parse_status, Change, ChangeType};
 pub use git::{
-    GitError, GitOutput, check_git_installed, git_version, git_identity,
-    git_executable_path, git_default_branch,
-    inspect_repository, get_status, get_current_branch, is_operation_in_progress,
-    RepoInspection, GitIdentity,
+    check_git_installed, get_current_branch, get_status, git_default_branch, git_executable_path,
+    git_identity, git_version, inspect_repository, is_operation_in_progress, GitError, GitIdentity,
+    GitOutput, RepoInspection,
 };

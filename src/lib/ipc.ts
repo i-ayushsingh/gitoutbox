@@ -123,11 +123,9 @@ export interface AppPreferences {
 
 export const api = {
   gitCheck: () => invoke<GitCheck>("git_check"),
-  inspectRepository: (path: string) =>
-    invoke<RepoStatus>("inspect_repository", { path }),
+  inspectRepository: (path: string) => invoke<RepoStatus>("inspect_repository", { path }),
   getStatus: (path: string) => invoke<Change[]>("get_status", { path }),
-  addRepository: (path: string) =>
-    invoke<AddRepositoryResult>("add_repository", { path }),
+  addRepository: (path: string) => invoke<AddRepositoryResult>("add_repository", { path }),
   listRepositories: () => invoke<Repository[]>("list_repositories"),
   removeRepository: (id: number) => invoke<void>("remove_repository", { id }),
   countDraftItems: (repository_id: number) =>
@@ -138,8 +136,7 @@ export const api = {
     invoke<void>("create_template", { name, template }),
   updateTemplate: (name: string, template: string) =>
     invoke<void>("update_template", { name, template }),
-  duplicateTemplate: (source_name: string) =>
-    invoke<string>("duplicate_template", { source_name }),
+  duplicateTemplate: (source_name: string) => invoke<string>("duplicate_template", { source_name }),
   deleteTemplate: (name: string) => invoke<void>("delete_template", { name }),
 
   createQueueItem: (args: {
@@ -150,18 +147,14 @@ export const api = {
     commit_message: string;
   }) => invoke<number>("create_queue_item", args),
 
-  batchCreateQueueItems: (
-    repository_id: number,
-    target_branch: string,
-    items: BatchItem[]
-  ) => invoke<BatchResult>("batch_create_queue_items", {
-    repository_id,
-    target_branch,
-    items,
-  }),
+  batchCreateQueueItems: (repository_id: number, target_branch: string, items: BatchItem[]) =>
+    invoke<BatchResult>("batch_create_queue_items", {
+      repository_id,
+      target_branch,
+      items,
+    }),
 
-  getQueueItem: (id: number) =>
-    invoke<QueueItem>("get_queue_item", { id }),
+  getQueueItem: (id: number) => invoke<QueueItem>("get_queue_item", { id }),
 
   listQueueItems: (repository_id: number) =>
     invoke<QueueItem[]>("list_queue_items", { repository_id }),
@@ -179,13 +172,14 @@ export const api = {
     id: number,
     commit_message: string,
     target_branch: string,
-    files: QueueItemFile[]
-  ) => invoke<void>("update_queue_item_full", {
-    id,
-    commit_message,
-    target_branch,
-    files,
-  }),
+    files: QueueItemFile[],
+  ) =>
+    invoke<void>("update_queue_item_full", {
+      id,
+      commit_message,
+      target_branch,
+      files,
+    }),
 
   removeQueueItem: (id: number) => invoke<void>("remove_queue_item", { id }),
 
@@ -194,8 +188,7 @@ export const api = {
   scheduleItems: (repository_id: number, assignments: ScheduleAssignment[], repo_path: string) =>
     invoke<void>("schedule_items", { repository_id, assignments, repo_path }),
 
-  unscheduleItems: (item_ids: number[]) =>
-    invoke<void>("unschedule_items", { item_ids }),
+  unscheduleItems: (item_ids: number[]) => invoke<void>("unschedule_items", { item_ids }),
 
   listScheduledItems: (repository_id: number, from_time: number, to_time: number) =>
     invoke<QueueItem[]>("list_scheduled_items", { repository_id, from_time, to_time }),
@@ -227,7 +220,8 @@ export const api = {
 
   getMissedSchedulePolicy: () => invoke<string>("get_missed_schedule_policy"),
 
-  setMissedSchedulePolicy: (policy: string) => invoke<void>("set_missed_schedule_policy", { policy }),
+  setMissedSchedulePolicy: (policy: string) =>
+    invoke<void>("set_missed_schedule_policy", { policy }),
 
   computeSchedule: (input: {
     mode: string;
@@ -248,7 +242,8 @@ export const api = {
     seed: number | null;
   }) => invoke<{ item_index: number; scheduled_time: number }[]>("compute_schedule", { input }),
 
-  countScheduledItems: (repository_id: number) => invoke<number>("count_scheduled_items", { repository_id }),
+  countScheduledItems: (repository_id: number) =>
+    invoke<number>("count_scheduled_items", { repository_id }),
 
   getSchedulerPaused: () => invoke<boolean>("get_scheduler_paused"),
 
@@ -256,9 +251,7 @@ export const api = {
 
   getAppPreferences: () => invoke<AppPreferences>("get_app_preferences"),
 
-  setAppPreferences: (prefs: AppPreferences) =>
-    invoke<void>("set_app_preferences", { prefs }),
+  setAppPreferences: (prefs: AppPreferences) => invoke<void>("set_app_preferences", { prefs }),
 
   openAppDataDir: () => invoke<void>("open_app_data_dir"),
 };
-

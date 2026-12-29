@@ -1,6 +1,6 @@
 # Scheduler & Spacing Engine
 
-The scheduling core is implemented entirely in Rust under the [gitoutbox-core](file:///c:/Projects/Gitlater/crates/gitoutbox-core) crate. Keeping the scheduler decoupled from Tauri makes it unit-testable and independent of UI rendering.
+The scheduling core is implemented entirely in Rust under the [gitoutbox-core](../crates/gitoutbox-core) crate. Keeping the scheduler decoupled from Tauri makes it unit-testable and independent of UI rendering.
 
 ---
 
@@ -27,7 +27,7 @@ $$\text{Time}_i = \text{Start} + (i \times \text{Interval})$$
 
 ### Window Mode
 Distributes items within a single contiguous window (defined by a start and end time on a target day).
-* **Even Distribution**: Spates items equally across the window:
+* **Even Distribution**: Spaces items equally across the window:
   $$\text{Gap} = \frac{\text{End} - \text{Start}}{\text{Item Count} + 1}$$
   $$\text{Time}_i = \text{Start} + ((i + 1) \times \text{Gap})$$
 * **Variable Distribution**: Generates non-uniform spacing. It uses a seeded Pseudo-Random Number Generator (PRNG) to ensure schedule generation is deterministic (so the same seed always produces the exact same schedule). It respects the `min_gap_seconds` constraint.
@@ -48,7 +48,7 @@ The engine processes each day independently, distributing the day's assigned ite
 Guarantees identical time gaps between commits. This is useful for predictable, uniform deliveries.
 
 ### Variable Spacing
-Simulates a natural human coding rhythm by generating varying gaps between commits.
+Distributes commits with non-uniform, user-controlled gaps across a window (for example, to stagger delivery and avoid simultaneous CI or review bursts) while preserving real execution timestamps.
 1. A deterministic seed is generated or provided.
 2. The engine uses a seeded PRNG (`Lcg` or similar simple algorithm) to select random offsets within the window boundary.
 3. It enforces a strict minimum gap size (`min_gap_seconds`) to prevent commits from being scheduled too close to each other.

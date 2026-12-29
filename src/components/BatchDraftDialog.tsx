@@ -1,6 +1,6 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { X, AlertTriangle, Loader2, Settings } from "lucide-react";
-import { type QueueItemFile, type Template } from "../lib/ipc";
+import type { QueueItemFile, Template } from "../lib/ipc";
 import { expandTemplateSingle, usesSingleFileVariable } from "../lib/templates";
 import { Button } from "./ui";
 
@@ -37,6 +37,8 @@ export function BatchDraftDialog({
   const [showPreview, setShowPreview] = useState(true);
 
   const files = target?.files ?? [];
+  const latestTemplatesRef = useRef(templates);
+  latestTemplatesRef.current = templates;
 
   useEffect(() => {
     if (!open) return;
@@ -46,16 +48,17 @@ export function BatchDraftDialog({
     setSaveError(null);
     setShowPreview(true);
 
-    // Restore last-used template preference.
+    // Restore last-used template preference without re-resetting on templates ref updates.
+    const available = latestTemplatesRef.current;
     const last = localStorage.getItem(LAST_TEMPLATE_KEY);
-    if (last && templates.some((t) => t.name === last)) {
+    if (last && available.some((t) => t.name === last)) {
       setTemplateName(last);
-    } else if (templates.length > 0) {
-      setTemplateName(templates[0].name);
+    } else if (available.length > 0) {
+      setTemplateName(available[0].name);
     } else {
       setTemplateName("");
     }
-  }, [open, target]);
+  }, [open]);
 
   // When templates load after dialog open, set default.
   useEffect(() => {
@@ -74,7 +77,7 @@ export function BatchDraftDialog({
   const templateText = useTemplate ? (selectedTemplate?.template ?? "") : customMessage;
   const warnsSingleVar = useTemplate && files.length > 1 && usesSingleFileVariable(templateText);
 
-  const ctx = { repo: repoName, branch };
+  const ctx = useMemo(() => ({ repo: repoName, branch }), [repoName, branch]);
 
   const previews = useMemo(() => {
     if (!templateText) return [];
@@ -82,7 +85,7 @@ export function BatchDraftDialog({
       path: f.path,
       message: expandTemplateSingle(templateText, f.path, ctx),
     }));
-  }, [templateText, files, repoName, branch]);
+  }, [templateText, files, ctx]);
 
   if (!open || !target) return null;
 
@@ -104,7 +107,10 @@ export function BatchDraftDialog({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" onClick={onClose}>
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4"
+      onClick={onClose}
+    >
       <div
         className="flex w-full max-w-xl max-h-[85vh] flex-col rounded-[var(--radius-dialog)] border border-[var(--color-border)] bg-[var(--color-surface)] shadow-xl"
         onClick={(e) => e.stopPropagation()}
@@ -156,7 +162,9 @@ export function BatchDraftDialog({
                   className="w-full rounded-[var(--radius-control)] border border-[var(--color-border)] bg-[var(--color-surface-2)] px-2 py-1.5 text-xs outline-none focus:border-[var(--color-border-strong)]"
                 >
                   {templates.map((t) => (
-                    <option key={t.name} value={t.name}>{t.name}</option>
+                    <option key={t.name} value={t.name}>
+                      {t.name}
+                    </option>
                   ))}
                 </select>
               ) : (
@@ -213,7 +221,10 @@ export function BatchDraftDialog({
               {showPreview && (
                 <div className="max-h-48 overflow-y-auto rounded-[var(--radius-control)] border border-[var(--color-border)] bg-[var(--color-bg)]">
                   {previews.map((p) => (
-                    <div key={p.path} className="flex items-start gap-2 border-b border-[var(--color-border)] px-2 py-1 last:border-b-0">
+                    <div
+                      key={p.path}
+                      className="flex items-start gap-2 border-b border-[var(--color-border)] px-2 py-1 last:border-b-0"
+                    >
                       <span className="shrink-0 font-[family-name:var(--font-mono)] text-[10px] text-[var(--color-faint)]">
                         {p.path}
                       </span>

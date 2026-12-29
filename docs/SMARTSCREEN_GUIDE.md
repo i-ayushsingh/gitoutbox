@@ -49,4 +49,4 @@ Windows SmartScreen requires binaries to be signed with an EV (Extended Validati
 
 You can verify the source code, security architecture, and build process directly on GitHub:
 - [Source Code & Architecture](../AGENTS.md)
-- [Git Safety Invariants](../GitOutbox_AI_Build_Spec.md)
+- [Git Safety Contract](git-safety.md)

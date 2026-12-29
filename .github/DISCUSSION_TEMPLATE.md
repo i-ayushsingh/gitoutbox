@@ -10,4 +10,4 @@ Please choose the appropriate category for your discussion thread:
 * **🙌 Show and Tell**: Show off your template layouts, custom CLI wrappers, or scheduling configurations.
 * **💬 General**: Anything else related to GitOutbox that doesn't fit into the other categories.
 
-Before posting, please review our [CODE_OF_CONDUCT.md](file:///c:/Projects/Gitlater/CODE_OF_CONDUCT.md).
+Before posting, please review our [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md).

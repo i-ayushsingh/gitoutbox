@@ -41,7 +41,7 @@ GitOutbox is built as a multi-tier local application, combining a Rust core, a S
 
 ## 2. Frontend Layer (React & Vite)
 
-* **Technologies**: React 18, Vite, TypeScript, Tailwind CSS v4, Lucide React icons.
+* **Technologies**: React 19 (`19.3.1`), Vite 8, TypeScript, Tailwind CSS v4, Lucide React icons.
 * **Role**: Presentation and interaction only. The UI owns no core logic regarding Git staging or scheduling timers. It reflects database state (polled or notified) and translates user actions into IPC calls via `invoke`.
 * **State Management**: Keyed states (such as active repository selection) are isolated at the App level to prevent state leaking when switching repositories.
 
@@ -62,20 +62,34 @@ GitOutbox is built as a multi-tier local application, combining a Rust core, a S
 
 * **Role**: The single source of truth for repository queues, active states, templates, and history logs. GitOutbox never relies on transient in-memory states or background threads to store schedules.
 * **Implementation**: Uses `rusqlite` with bundled SQLite C source compiling statically into the binary.
-* **Schema**: Consists of 7 tables mapping `repositories`, `queue_items`, `queue_item_files`, `commit_templates`, `activity_events`, `settings`, and migrations. Supports database transactions and cascades.
+* **Schema**: Consists of 7 tables (`repositories`, `queues`, `queue_items`, `queue_item_files`, `commit_templates`, `activity_events`, `settings`) versioned with `PRAGMA user_version` (currently V3; adds `pre_commit_head`). Opened with `busy_timeout = 5s`, `journal_mode = WAL`, `foreign_keys = ON`, and `PRAGMA quick_check`. Supports transactions and cascading deletes.
+
+---
+
+```mermaid
+flowchart TD
+    UI["React 19 Frontend (src/)"] -->|"Tauri IPC invoke()"| CMD["Tauri Commands (src-tauri/src/commands.rs)"]
+    CMD -->|"spawn_blocking"| EXEC["Execution Orchestrator (src-tauri/src/execution.rs)"]
+    CMD --> DB["SQLite WAL (src-tauri/src/db.rs)"]
+    LOOP["Scheduler Loop (5s tick, src-tauri/src/lib.rs)"] -->|"spawn_blocking"| EXEC
+    EXEC --> LOCK["ExecutionLocks (per repo_id)"]
+    EXEC --> CORE["gitoutbox-core (pure std, 0 deps)"]
+    CORE --> GIT["Local Git CLI (arg arrays, timeouts)"]
+    EXEC --> DB
+```
 
 ---
 
 ## 5. Scheduler & Spacing Engine
 
-* **Implementation**: Located in [crates/gitoutbox-core/src/scheduler.rs](file:///c:/Projects/Gitlater/crates/gitoutbox-core/src/scheduler.rs).
+* **Implementation**: Located in [crates/gitoutbox-core/src/scheduler.rs](../crates/gitoutbox-core/src/scheduler.rs).
 * **Operation**: Resolves arbitrary draft sizes and item counts into deterministic Epoch timestamps based on four modes (Exact, Window, Interval, MultiDay) and spacing metrics (Even, Variable).
 
 ---
 
 ## 6. Execution Engine
 
-* **Implementation**: Located in [src-tauri/src/execution.rs](file:///c:/Projects/Gitlater/src-tauri/src/execution.rs).
+* **Implementation**: Located in [src-tauri/src/execution.rs](../src-tauri/src/execution.rs).
 * **Operation**: A background thread runs a tick loop checking SQLite database queues. When an item is due:
   1. It checks the per-repo serialization lock.
   2. Runs preflight checks (workspace branch, merge states, file fingerprints).
@@ -89,7 +103,7 @@ GitOutbox is built as a multi-tier local application, combining a Rust core, a S
 ## 7. Inter-Process Communication (IPC)
 
 * Tauri's `tauri::command` deserializer passes command parameters to Rust handlers.
-* Commands mapped in [src-tauri/src/commands.rs](file:///c:/Projects/Gitlater/src-tauri/src/commands.rs) are annotated with `#[tauri::command(rename_all = "snake_case")]` to match the frontend JSON serialization shapes.
+* Commands mapped in [src-tauri/src/commands.rs](../src-tauri/src/commands.rs) are annotated with `#[tauri::command(rename_all = "snake_case")]` to match the frontend JSON serialization shapes.
 
 ---
 

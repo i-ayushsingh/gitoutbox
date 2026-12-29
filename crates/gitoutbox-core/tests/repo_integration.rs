@@ -91,8 +91,14 @@ fn detects_untracked_modified_deleted() {
     let changes = get_status(&repo.path).unwrap();
 
     assert_eq!(find(&changes, "keep.txt").change_type, ChangeType::Modified);
-    assert_eq!(find(&changes, "brand new.txt").change_type, ChangeType::Untracked);
-    assert_eq!(find(&changes, "remove.txt").change_type, ChangeType::Deleted);
+    assert_eq!(
+        find(&changes, "brand new.txt").change_type,
+        ChangeType::Untracked
+    );
+    assert_eq!(
+        find(&changes, "remove.txt").change_type,
+        ChangeType::Deleted
+    );
 }
 
 #[test]
@@ -127,8 +133,14 @@ fn unstaged_manual_rename_is_not_falsely_merged() {
     std::fs::rename(repo.path.join("original.rs"), repo.path.join("renamed.rs")).unwrap();
 
     let changes = get_status(&repo.path).unwrap();
-    assert_eq!(find(&changes, "original.rs").change_type, ChangeType::Deleted);
-    assert_eq!(find(&changes, "renamed.rs").change_type, ChangeType::Untracked);
+    assert_eq!(
+        find(&changes, "original.rs").change_type,
+        ChangeType::Deleted
+    );
+    assert_eq!(
+        find(&changes, "renamed.rs").change_type,
+        ChangeType::Untracked
+    );
     // Content-preserving unstaged moves are shown as two honest entries, not a
     // fabricated rename.
     assert!(changes.iter().all(|c| c.change_type != ChangeType::Renamed));

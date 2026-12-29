@@ -27,7 +27,7 @@ export function OnboardingFlow({ onComplete }: OnboardingFlowProps) {
   const [checking, setChecking] = useState(false);
 
   useEffect(() => {
-    if (step === 2 && !gitCheck && !checking) {
+    if (step === 2 && !gitCheck && !checking && !checkError) {
       setChecking(true);
       api
         .gitCheck()
@@ -38,10 +38,9 @@ export function OnboardingFlow({ onComplete }: OnboardingFlowProps) {
         .catch((err) => setCheckError(String(err)))
         .finally(() => setChecking(false));
     }
-  }, [step, gitCheck, checking]);
+  }, [step, gitCheck, checking, checkError]);
 
-  const readyForStep2 =
-    gitCheck?.installed && !!gitCheck.user_name && !!gitCheck.user_email;
+  const readyForStep2 = gitCheck?.installed && !!gitCheck.user_name && !!gitCheck.user_email;
 
   const nextStep = () => {
     if (step < 4) setStep((s) => (s + 1) as 1 | 2 | 3 | 4);
@@ -63,8 +62,8 @@ export function OnboardingFlow({ onComplete }: OnboardingFlowProps) {
               s === step
                 ? "w-8 bg-[var(--color-accent)]"
                 : s < step
-                ? "w-3 bg-[var(--color-border-strong)]"
-                : "w-3 bg-[var(--color-border)]"
+                  ? "w-3 bg-[var(--color-border-strong)]"
+                  : "w-3 bg-[var(--color-border)]"
             }`}
           />
         ))}
@@ -87,7 +86,8 @@ export function OnboardingFlow({ onComplete }: OnboardingFlowProps) {
             </h1>
 
             <p className="mt-3 text-sm text-[var(--color-muted)] leading-relaxed max-w-sm">
-              Schedule commits. Stay focused.<br />
+              Schedule commits. Stay focused.
+              <br />
               Git when you want—not when you have to.
             </p>
 
@@ -114,7 +114,9 @@ export function OnboardingFlow({ onComplete }: OnboardingFlowProps) {
               </div>
               <div>
                 <h2 className="text-base font-semibold text-[var(--color-text)]">System Check</h2>
-                <p className="text-xs text-[var(--color-muted)]">Verifying local Git execution environment</p>
+                <p className="text-xs text-[var(--color-muted)]">
+                  Verifying local Git execution environment
+                </p>
               </div>
             </div>
 
@@ -123,7 +125,8 @@ export function OnboardingFlow({ onComplete }: OnboardingFlowProps) {
                 <div className="p-4 text-xs text-[var(--color-danger)]">{checkError}</div>
               ) : checking && !gitCheck ? (
                 <div className="flex items-center gap-3 p-4 text-xs text-[var(--color-muted)]">
-                  <Loader2 className="h-4 w-4 animate-spin text-[var(--color-accent)]" /> Checking environment…
+                  <Loader2 className="h-4 w-4 animate-spin text-[var(--color-accent)]" /> Checking
+                  environment…
                 </div>
               ) : (
                 <>
@@ -178,8 +181,12 @@ export function OnboardingFlow({ onComplete }: OnboardingFlowProps) {
         {step === 3 && (
           <div className="flex flex-col animate-fadeIn">
             <div className="text-center mb-6">
-              <h2 className="text-base font-semibold text-[var(--color-text)]">How GitOutbox Works</h2>
-              <p className="text-xs text-[var(--color-muted)]">Three simple steps to automate your commits safely</p>
+              <h2 className="text-base font-semibold text-[var(--color-text)]">
+                How GitOutbox Works
+              </h2>
+              <p className="text-xs text-[var(--color-muted)]">
+                Three simple steps to automate your commits safely
+              </p>
             </div>
 
             <div className="flex flex-col gap-3">
@@ -238,7 +245,11 @@ export function OnboardingFlow({ onComplete }: OnboardingFlowProps) {
             </p>
 
             <div className="mt-8 flex w-full flex-col gap-2 border-t border-[var(--color-border)] pt-5">
-              <Button variant="primary" onClick={onComplete} className="w-full py-2.5 text-sm justify-center">
+              <Button
+                variant="primary"
+                onClick={onComplete}
+                className="w-full py-2.5 text-sm justify-center"
+              >
                 Open GitOutbox <ChevronRight className="ml-1 h-4 w-4" />
               </Button>
             </div>

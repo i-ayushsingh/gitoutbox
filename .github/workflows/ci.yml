@@ -2,14 +2,49 @@ name: Continuous Integration
 
 on:
   push:
-    branches: [ main ]
+    branches: [main, next]
   pull_request:
-    branches: [ main ]
+    branches: [main, next]
+  workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
-  build-and-test:
-    runs-on: windows-latest
+  core-and-lint:
+    name: Rust Core, Lint & Docs (Linux)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v7
 
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache Cargo Dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Check Rust Formatting
+        run: cargo fmt --all -- --check
+
+      - name: Clippy (gitoutbox-core)
+        run: cargo clippy -p gitoutbox-core --all-targets --no-deps -- -D warnings
+
+      - name: Test gitoutbox-core (Linux)
+        run: cargo test -p gitoutbox-core --no-fail-fast
+
+      - name: Verify no broken Gitlater local links in tracked docs
+        run: |
+          if grep -rn --exclude-dir=audit --exclude-dir=stabilization "file:///c:/Projects/Gitlater" README.md CONTRIBUTING.md SUPPORT.md SECURITY.md CODE_OF_CONDUCT.md ROADMAP.md AGENTS.md docs/ .github/ 2>/dev/null; then
+            echo "Found broken local file:///c:/Projects/Gitlater links"
+            exit 1
+          fi
+
+  windows-workspace:
+    name: Frontend & Windows Workspace (Windows)
+    runs-on: windows-latest
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v7
@@ -17,36 +52,28 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v7
         with:
-          node-version: 20
+          node-version: 22
+          cache: npm
 
       - name: Install NPM Dependencies
         run: npm ci
 
+      - name: Frontend Checks (typecheck, lint, format, test, build)
+        run: npm run check
+
+      - name: Audit Production NPM Dependencies
+        run: npm audit --omit=dev
+
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
 
       - name: Cache Cargo Dependencies
-        uses: actions/cache@v6
-        with:
-          path: |
-            ~/.cargo/bin/
-            ~/.cargo/registry/index/
-            ~/.cargo/registry/cache/
-            ~/.cargo/git/db/
-            target/
-            src-tauri/target/
-          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-cargo-
+        uses: Swatinem/rust-cache@v2
 
-      - name: Rust Cargo Check
-        run: cargo check --all
+      - name: Clippy Workspace
+        run: cargo clippy --workspace --all-targets --no-deps
 
-      - name: Rust Cargo Test
-        run: cargo test --all
-
-      - name: Frontend Build Verification
-        run: npm run build
-
-      - name: Frontend Test Verification
-        run: npm test
+      - name: Test Rust Workspace
+        run: cargo test --workspace --no-fail-fast

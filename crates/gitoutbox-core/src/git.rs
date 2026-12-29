@@ -3,10 +3,19 @@
 //! Every command is built with an argument array via `std::process::Command`;
 //! paths are passed as arguments, never concatenated into a shell string.
 
+use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
 use crate::change::{parse_status, Change};
+
+/// Default timeout for local read/write Git commands.
+const DEFAULT_LOCAL_TIMEOUT: Duration = Duration::from_secs(30);
+/// Default timeout for remote network Git commands (e.g. `push`).
+const DEFAULT_NETWORK_TIMEOUT: Duration = Duration::from_secs(120);
+/// Cap for captured stderr diagnostics persisted to logs/UI (stdout is never truncated).
+const MAX_STDERR_BYTES: usize = 16 * 1024;
 
 #[derive(Debug)]
 pub enum GitError {
@@ -17,7 +26,16 @@ pub enum GitError {
     /// Directory is not inside a Git work tree.
     NotAWorkTree(String),
     /// Git ran but exited non-zero. stderr is sanitized (no URLs/secrets).
-    CommandFailed { args: Vec<String>, code: Option<i32>, stderr: String },
+    CommandFailed {
+        args: Vec<String>,
+        code: Option<i32>,
+        stderr: String,
+    },
+    /// Git subprocess exceeded its timeout and was terminated.
+    TimedOut {
+        args: Vec<String>,
+        timeout_secs: u64,
+    },
     /// Process/IO error launching Git.
     Io(String),
 }
@@ -34,6 +52,11 @@ impl std::fmt::Display for GitError {
                 args.join(" "),
                 code,
                 stderr
+            ),
+            GitError::TimedOut { args, timeout_secs } => write!(
+                f,
+                "git {} timed out after {timeout_secs}s and was terminated",
+                args.join(" ")
             ),
             GitError::Io(e) => write!(f, "Failed to run git: {e}"),
         }
@@ -52,7 +75,15 @@ pub struct GitOutput {
 
 /// Run `git <args>` in `cwd` (if given), capturing stdout/stderr/exit code.
 /// Uses an argument array — no shell, no string concatenation.
-fn run_git(cwd: Option<&Path>, args: &[&str]) -> Result<GitOutput, GitError> {
+/// Drains stdout/stderr on background threads to avoid pipe deadlocks, sets
+/// non-interactive safe env vars without breaking GUI credential helpers, and
+/// kills the child process if `timeout` elapses.
+fn run_git_with_options(
+    cwd: Option<&Path>,
+    args: &[&str],
+    timeout: Duration,
+    read_only: bool,
+) -> Result<GitOutput, GitError> {
     let mut cmd = Command::new("git");
     #[cfg(target_os = "windows")]
     {
@@ -62,20 +93,126 @@ fn run_git(cwd: Option<&Path>, args: &[&str]) -> Result<GitOutput, GitError> {
     if let Some(dir) = cwd {
         cmd.current_dir(dir);
     }
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("LC_ALL", "C");
+    if read_only {
+        cmd.env("GIT_OPTIONAL_LOCKS", "0");
+    }
     cmd.args(args);
-    let output = cmd.output().map_err(|e| {
+
+    let mut child = cmd.spawn().map_err(|e| {
         if e.kind() == std::io::ErrorKind::NotFound {
             GitError::NotInstalled
         } else {
             GitError::Io(e.to_string())
         }
     })?;
+
+    let stdout_pipe = child.stdout.take();
+    let stderr_pipe = child.stderr.take();
+
+    let stdout_handle = std::thread::spawn(move || -> Vec<u8> {
+        let mut buf = Vec::new();
+        if let Some(mut out) = stdout_pipe {
+            let _ = out.read_to_end(&mut buf);
+        }
+        buf
+    });
+
+    let stderr_handle = std::thread::spawn(move || -> Vec<u8> {
+        let mut buf = Vec::new();
+        if let Some(mut err) = stderr_pipe {
+            let mut chunk = [0u8; 4096];
+            loop {
+                match err.read(&mut chunk) {
+                    Ok(0) => break,
+                    Ok(n) => {
+                        if buf.len() < MAX_STDERR_BYTES {
+                            let remaining = MAX_STDERR_BYTES - buf.len();
+                            buf.extend_from_slice(&chunk[..n.min(remaining)]);
+                        }
+                    }
+                    Err(_) => break,
+                }
+            }
+        }
+        buf
+    });
+
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    let _ = stdout_handle.join();
+                    let _ = stderr_handle.join();
+                    return Err(GitError::TimedOut {
+                        args: args.iter().map(|s| s.to_string()).collect(),
+                        timeout_secs: timeout.as_secs(),
+                    });
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = stdout_handle.join();
+                let _ = stderr_handle.join();
+                return Err(GitError::Io(e.to_string()));
+            }
+        }
+    };
+
+    let stdout = stdout_handle.join().unwrap_or_default();
+    let stderr_raw = stderr_handle.join().unwrap_or_default();
+    let truncated = stderr_raw.len() >= MAX_STDERR_BYTES;
+    let mut stderr = sanitize(&String::from_utf8_lossy(&stderr_raw));
+    if truncated {
+        stderr.push_str(" ...[stderr truncated]");
+    }
     Ok(GitOutput {
-        stdout: output.stdout,
-        stderr: sanitize(&String::from_utf8_lossy(&output.stderr)),
-        code: output.status.code(),
-        success: output.status.success(),
+        stdout,
+        stderr,
+        code: status.code(),
+        success: status.success(),
     })
+}
+
+fn run_git(cwd: Option<&Path>, args: &[&str]) -> Result<GitOutput, GitError> {
+    let read_only = is_read_only_git_cmd(args);
+    run_git_with_options(cwd, args, DEFAULT_LOCAL_TIMEOUT, read_only)
+}
+
+fn is_read_only_git_cmd(args: &[&str]) -> bool {
+    let mut i = 0;
+    while i < args.len() && args[i].starts_with("--") && args[i] != "--version" {
+        if args[i] == "--" {
+            return false;
+        }
+        i += 1;
+    }
+    matches!(
+        args.get(i).copied(),
+        Some(
+            "--version"
+                | "status"
+                | "rev-parse"
+                | "symbolic-ref"
+                | "ls-files"
+                | "diff"
+                | "diff-tree"
+                | "log"
+                | "config"
+                | "hash-object"
+                | "merge-base"
+        )
+    )
 }
 
 /// Require success, else map to `CommandFailed`.
@@ -92,32 +229,100 @@ fn checked(cwd: Option<&Path>, args: &[&str]) -> Result<GitOutput, GitError> {
     }
 }
 
-/// Strip anything that looks like `scheme://user:pass@host` credentials from a
-/// string before it can reach a log or error surface (safety invariant §10).
-pub fn sanitize(s: &str) -> String {
-    let mut result = String::with_capacity(s.len());
-    for token in s.split_whitespace() {
-        result.push_str(&sanitize_token(token));
-        result.push(' ');
+/// Run a network Git command (e.g. `push`) with the longer network timeout.
+pub fn run_git_network_checked(cwd: &Path, args: &[&str]) -> Result<GitOutput, GitError> {
+    let out = run_git_with_options(Some(cwd), args, DEFAULT_NETWORK_TIMEOUT, false)?;
+    if out.success {
+        Ok(out)
+    } else {
+        Err(GitError::CommandFailed {
+            args: args.iter().map(|s| s.to_string()).collect(),
+            code: out.code,
+            stderr: out.stderr,
+        })
     }
-    result.trim_end().to_string()
+}
+
+/// Strip credentials from URLs, query parameters, and auth headers before a
+/// string can reach a log or error surface (safety invariant §10).
+/// Preserves line structure.
+pub fn sanitize(s: &str) -> String {
+    let mut lines = Vec::new();
+    for line in s.split('\n') {
+        let trimmed_line = line.trim_end_matches('\r');
+        // Redact Authorization headers whole-value.
+        if let Some(colon) = trimmed_line.find(':') {
+            let key = trimmed_line[..colon].trim();
+            if key.eq_ignore_ascii_case("authorization") {
+                lines.push(format!("{}: <redacted>", &trimmed_line[..colon]));
+                continue;
+            }
+        }
+        let mut out = String::with_capacity(trimmed_line.len());
+        let mut first = true;
+        for token in trimmed_line.split(' ') {
+            if !first {
+                out.push(' ');
+            }
+            first = false;
+            out.push_str(&sanitize_token(token));
+        }
+        lines.push(out);
+    }
+    lines.join("\n")
 }
 
 fn sanitize_token(token: &str) -> String {
-    // Look for "://" then a userinfo "...@" before the next '/'.
-    if let Some(scheme_end) = token.find("://") {
-        let after = &token[scheme_end + 3..];
-        if let Some(at) = after.find('@') {
-            let host_part = &after[at + 1..];
-            return format!("{}://<redacted>@{}", &token[..scheme_end], host_part);
+    let mut cleaned = token.to_string();
+    // 1. Redact scheme://userinfo@host — bound search to authority (before '/', '?', '#')
+    //    and use rfind('@') so embedded '@' in usernames/tokens never leaks secrets.
+    if let Some(scheme_end) = cleaned.find("://") {
+        let after = &cleaned[scheme_end + 3..];
+        let auth_end = after.find(['/', '?', '#']).unwrap_or(after.len());
+        let authority = &after[..auth_end];
+        if let Some(at) = authority.rfind('@') {
+            let host_and_rest = &after[at + 1..];
+            cleaned = format!("{}://<redacted>@{}", &cleaned[..scheme_end], host_and_rest);
         }
     }
-    token.to_string()
+    // 2. Redact sensitive query-string parameters.
+    if let Some(q_idx) = cleaned.find('?') {
+        let base = &cleaned[..q_idx + 1];
+        let query = &cleaned[q_idx + 1..];
+        let (query_part, frag_part) = match query.find('#') {
+            Some(f) => (&query[..f], &query[f..]),
+            None => (query, ""),
+        };
+        let redacted_params: Vec<String> = query_part
+            .split('&')
+            .map(|pair| {
+                if let Some((k, _v)) = pair.split_once('=') {
+                    let kl = k.to_ascii_lowercase();
+                    if matches!(
+                        kl.as_str(),
+                        "token"
+                            | "access_token"
+                            | "private_token"
+                            | "oauth_token"
+                            | "password"
+                            | "key"
+                    ) {
+                        return format!("{k}=<redacted>");
+                    }
+                }
+                pair.to_string()
+            })
+            .collect();
+        cleaned = format!("{base}{}{frag_part}", redacted_params.join("&"));
+    }
+    cleaned
 }
 
 /// True if the `git` executable is available.
 pub fn check_git_installed() -> bool {
-    run_git(None, &["--version"]).map(|o| o.success).unwrap_or(false)
+    run_git(None, &["--version"])
+        .map(|o| o.success)
+        .unwrap_or(false)
 }
 
 /// `git --version` string (e.g. "git version 2.54.0").
@@ -169,7 +374,11 @@ fn config_value(key: &str) -> Option<String> {
     let out = run_git(None, &["config", "--get", key]).ok()?;
     if out.success {
         let v = String::from_utf8_lossy(&out.stdout).trim().to_string();
-        if v.is_empty() { None } else { Some(v) }
+        if v.is_empty() {
+            None
+        } else {
+            Some(v)
+        }
     } else {
         None
     }
@@ -189,8 +398,7 @@ pub fn inspect_repository(path: &Path) -> Result<RepoInspection, GitError> {
         return Err(GitError::NotADirectory(path.display().to_string()));
     }
     let out = run_git(Some(path), &["rev-parse", "--is-inside-work-tree"])?;
-    let inside = out.success
-        && String::from_utf8_lossy(&out.stdout).trim() == "true";
+    let inside = out.success && String::from_utf8_lossy(&out.stdout).trim() == "true";
     if !inside {
         return Err(GitError::NotAWorkTree(path.display().to_string()));
     }
@@ -219,33 +427,67 @@ pub struct FileForFingerprint {
     pub original_path: Option<String>,
 }
 
-/// Current branch name, or an error if detached/unavailable.
+/// Current branch name via `symbolic-ref`, or an error if detached/unavailable.
 pub fn get_current_branch(path: &Path) -> Result<String, GitError> {
-    let out = checked(Some(path), &["rev-parse", "--abbrev-ref", "HEAD"])?;
-    Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+    let out = checked(Some(path), &["symbolic-ref", "--quiet", "--short", "HEAD"])?;
+    let branch = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if branch.is_empty() {
+        Err(GitError::Io("Detached HEAD".into()))
+    } else {
+        Ok(branch)
+    }
 }
 
-/// Detect an in-progress unsafe Git operation (spec §13). Returns the op name
-/// if one is active. GitOutbox must pause — never abort/resolve it.
+/// Detect an in-progress unsafe Git operation (spec §13). Checks both `--git-dir`
+/// and `--git-common-dir` (for linked worktrees). GitOutbox must pause — never abort/resolve it.
 pub fn is_operation_in_progress(path: &Path) -> Result<Option<String>, GitError> {
     let out = checked(Some(path), &["rev-parse", "--git-dir"])?;
     let git_dir_raw = String::from_utf8_lossy(&out.stdout).trim().to_string();
     let git_dir = {
         let p = Path::new(&git_dir_raw);
-        if p.is_absolute() { p.to_path_buf() } else { path.join(p) }
+        if p.is_absolute() {
+            p.to_path_buf()
+        } else {
+            path.join(p)
+        }
     };
-    Ok(detect_operation(&git_dir))
+    if let Some(op) = detect_operation(&git_dir) {
+        return Ok(Some(op));
+    }
+    if let Ok(common_out) = checked(Some(path), &["rev-parse", "--git-common-dir"]) {
+        let common_raw = String::from_utf8_lossy(&common_out.stdout)
+            .trim()
+            .to_string();
+        let common_dir = {
+            let p = Path::new(&common_raw);
+            if p.is_absolute() {
+                p.to_path_buf()
+            } else {
+                path.join(p)
+            }
+        };
+        if common_dir != git_dir {
+            return Ok(detect_operation(&common_dir));
+        }
+    }
+    Ok(None)
 }
 
 /// Pure check against a git-dir layout (testable without a real repo).
 pub fn detect_operation(git_dir: &Path) -> Option<String> {
     let checks: &[(&str, &str)] = &[
         ("rebase-merge", "rebase"),
+        ("rebase-apply/applying", "am"),
         ("rebase-apply", "rebase"),
+        ("REBASE_HEAD", "rebase"),
         ("MERGE_HEAD", "merge"),
+        ("AUTO_MERGE", "merge"),
         ("CHERRY_PICK_HEAD", "cherry-pick"),
         ("REVERT_HEAD", "revert"),
+        ("sequencer/todo", "sequencer"),
+        ("sequencer/head", "sequencer"),
         ("BISECT_LOG", "bisect"),
+        ("index.lock", "index.lock"),
     ];
     for (marker, name) in checks {
         if git_dir.join(marker).exists() {
@@ -266,7 +508,10 @@ pub fn get_status(path: &Path) -> Result<Vec<Change>, GitError> {
     // a rename by `git status` without staging intent (`git add -N`), which
     // would mutate the index and is forbidden during inspection. Such moves are
     // represented accurately as Deleted + Untracked (see integration tests).
-    let out = checked(Some(path), &["status", "--porcelain=v2", "-z", "-uall", "-M"])?;
+    let out = checked(
+        Some(path),
+        &["status", "--porcelain=v2", "-z", "-uall", "-M"],
+    )?;
     Ok(parse_status(&out.stdout))
 }
 
@@ -295,6 +540,38 @@ mod tests {
     }
 
     #[test]
+    fn sanitize_redacts_multi_at_query_and_auth_header() {
+        let s = sanitize(
+            "https://user@corp:REAL_SECRET@github.com/org/repo.git?token=abc123&ok=1\nAuthorization: Bearer topsecret",
+        );
+        assert!(!s.contains("REAL_SECRET"), "leaked multi-@ token: {s}");
+        assert!(!s.contains("abc123"), "leaked query token: {s}");
+        assert!(!s.contains("topsecret"), "leaked bearer header: {s}");
+        assert!(s.contains("ok=1"));
+        assert!(s.contains('\n'), "must preserve newlines");
+
+        let at_path = sanitize("https://github.com/@user/repo");
+        assert_eq!(at_path, "https://github.com/@user/repo");
+    }
+
+    #[test]
+    fn detect_operation_finds_extended_markers() {
+        let dir = std::env::temp_dir().join(format!("gl-op-ext-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("sequencer")).unwrap();
+        assert_eq!(detect_operation(&dir), None);
+        std::fs::write(dir.join("REBASE_HEAD"), b"x").unwrap();
+        assert_eq!(detect_operation(&dir).as_deref(), Some("rebase"));
+        std::fs::remove_file(dir.join("REBASE_HEAD")).unwrap();
+        std::fs::write(dir.join("sequencer/todo"), b"pick x").unwrap();
+        assert_eq!(detect_operation(&dir).as_deref(), Some("sequencer"));
+        std::fs::remove_file(dir.join("sequencer/todo")).unwrap();
+        std::fs::write(dir.join("index.lock"), b"").unwrap();
+        assert_eq!(detect_operation(&dir).as_deref(), Some("index.lock"));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
     fn sanitize_leaves_plain_text() {
         assert_eq!(sanitize("hello world"), "hello world");
     }
@@ -314,12 +591,18 @@ mod tests {
         let dir = std::env::temp_dir();
         let r = inspect_repository(&dir);
         // temp dir is (almost certainly) not a git work tree
-        assert!(matches!(r, Err(GitError::NotAWorkTree(_)) | Err(GitError::CommandFailed { .. })));
+        assert!(matches!(
+            r,
+            Err(GitError::NotAWorkTree(_)) | Err(GitError::CommandFailed { .. })
+        ));
     }
 
     #[test]
     fn inspect_rejects_missing_dir() {
         let missing = std::env::temp_dir().join("gl-does-not-exist-xyz");
-        assert!(matches!(inspect_repository(&missing), Err(GitError::NotADirectory(_))));
+        assert!(matches!(
+            inspect_repository(&missing),
+            Err(GitError::NotADirectory(_))
+        ));
     }
 }

@@ -1,5 +1,9 @@
 import assert from "node:assert/strict";
-import { expandTemplate, expandTemplateSingle, usesSingleFileVariable } from "../src/lib/templates.ts";
+import {
+  expandTemplate,
+  expandTemplateSingle,
+  usesSingleFileVariable,
+} from "../src/lib/templates.ts";
 
 // Keep in sync with gitoutbox-core/src/template.rs integration expectations.
 const f = (p: string) => ({ path: p });
@@ -9,63 +13,60 @@ const ctx = { repo: "r", branch: "main" };
 
 assert.equal(
   expandTemplate("feat({directory}): add {stem}", [f("src/app.rs")], ctx),
-  "feat(src): add app"
+  "feat(src): add app",
 );
 assert.equal(
-  expandTemplate("chore: {file_count} files in {branch}", [f("a.ts"), f("b.ts")], { repo: "r", branch: "dev" }),
-  "chore: 2 files in dev"
+  expandTemplate("chore: {file_count} files in {branch}", [f("a.ts"), f("b.ts")], {
+    repo: "r",
+    branch: "dev",
+  }),
+  "chore: 2 files in dev",
 );
 assert.equal(
   expandTemplate("keep {repo} {unknown}", [f("x")], { repo: "r", branch: "b" }),
-  "keep r {unknown}"
+  "keep r {unknown}",
 );
 assert.ok(usesSingleFileVariable("fix: update {stem}"));
 assert.ok(!usesSingleFileVariable("chore: {file_count} files"));
 
 // --- {path} variable ---
 
-assert.equal(
-  expandTemplate("add {path}", [f("src/deep/file.rs")], ctx),
-  "add src/deep/file.rs"
-);
+assert.equal(expandTemplate("add {path}", [f("src/deep/file.rs")], ctx), "add src/deep/file.rs");
 
 // --- expandTemplateSingle resolves per-file independently ---
 
 assert.equal(
   expandTemplateSingle("feat({directory}): add {stem}", "maya.json", ctx),
-  "feat(): add maya"
+  "feat(): add maya",
 );
 assert.equal(
   expandTemplateSingle("feat({directory}): add {stem}", "houdini.json", ctx),
-  "feat(): add houdini"
+  "feat(): add houdini",
 );
 assert.equal(
   expandTemplateSingle("feat({directory}): add {stem}", "shortcuts/maya.json", ctx),
-  "feat(shortcuts): add maya"
+  "feat(shortcuts): add maya",
 );
 
 // stem resolves json correctly
-assert.equal(
-  expandTemplateSingle("feat: add {stem}", "maya.json", ctx),
-  "feat: add maya"
-);
+assert.equal(expandTemplateSingle("feat: add {stem}", "maya.json", ctx), "feat: add maya");
 
 // filename includes extension
-assert.equal(
-  expandTemplateSingle("add {filename}", "maya.json", ctx),
-  "add maya.json"
-);
+assert.equal(expandTemplateSingle("add {filename}", "maya.json", ctx), "add maya.json");
 
 // {path} resolves full repo-relative path
 assert.equal(
   expandTemplateSingle("add {path}", "shortcuts/maya.json", ctx),
-  "add shortcuts/maya.json"
+  "add shortcuts/maya.json",
 );
 
 // --- 57-file batch: each resolves independently ---
 
 const template = "feat(shortcuts): add {stem}";
-const files57 = Array.from({ length: 57 }, (_, i) => `data/file${i.toString().padStart(3, "0")}.json`);
+const files57 = Array.from(
+  { length: 57 },
+  (_, i) => `data/file${i.toString().padStart(3, "0")}.json`,
+);
 const messages57 = files57.map((p) => expandTemplateSingle(template, p, ctx));
 assert.equal(messages57.length, 57);
 assert.equal(messages57[0], "feat(shortcuts): add file000");
@@ -81,38 +82,39 @@ const syntheticCtx = { repo: "my-project", branch: "main" };
 const syntheticPath = "src/components/Button.tsx";
 
 // All 8 variables resolve correctly with synthetic context
-const allVars = "file={filename} stem={stem} ext={extension} dir={directory} path={path} repo={repo} branch={branch} count={file_count}";
+const allVars =
+  "file={filename} stem={stem} ext={extension} dir={directory} path={path} repo={repo} branch={branch} count={file_count}";
 const expanded = expandTemplateSingle(allVars, syntheticPath, syntheticCtx);
-assert.equal(expanded, "file=Button.tsx stem=Button ext=tsx dir=src/components path=src/components/Button.tsx repo=my-project branch=main count=1");
+assert.equal(
+  expanded,
+  "file=Button.tsx stem=Button ext=tsx dir=src/components path=src/components/Button.tsx repo=my-project branch=main count=1",
+);
 
 // Root-level file: directory becomes empty string
 assert.equal(
   expandTemplateSingle("dir={directory} file={filename}", "maya.json", syntheticCtx),
-  "dir= file=maya.json"
+  "dir= file=maya.json",
 );
 
 // Filename with spaces
-assert.equal(
-  expandTemplateSingle("add {stem}", "my file.json", syntheticCtx),
-  "add my file"
-);
+assert.equal(expandTemplateSingle("add {stem}", "my file.json", syntheticCtx), "add my file");
 
 // Nested path
 assert.equal(
   expandTemplateSingle("{directory}/{stem}", "a/b/c/deep.txt", syntheticCtx),
-  "a/b/c/deep"
+  "a/b/c/deep",
 );
 
 // --- Multi-file single draft: {file_count} uses actual count ---
 assert.equal(
   expandTemplate("{file_count} files", [f("a.rs"), f("b.rs"), f("c.rs")], ctx),
-  "3 files"
+  "3 files",
 );
 
 // Single-file variables indicate they cannot resolve in multi-file group
 assert.equal(
   expandTemplate("add {stem}", [f("first.rs"), f("second.rs")], ctx),
-  "add [multiple stems]"
+  "add [multiple stems]",
 );
 
 // --- Remembered template fallback (FIX 5 regression) ---

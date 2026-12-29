@@ -1,4 +1,5 @@
 @import "tailwindcss";
+@source not "../docs";
 
 /* GitOutbox design tokens — dark-first, near-black, one restrained accent.
    Prefer borders + surface steps over shadows (desktop-ui skill). */

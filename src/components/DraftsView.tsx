@@ -19,7 +19,8 @@ import {
 import { type QueueItem, api } from "../lib/ipc";
 import { EmptyState, Button, Badge } from "./ui";
 
-type StatusTab = "all" | "pending" | "scheduled" | "executing" | "completed" | "failed" | "skipped" | "archived";
+type StatusTab =
+  "all" | "pending" | "scheduled" | "executing" | "completed" | "failed" | "skipped" | "archived";
 
 function getItemStatusGroup(status: string): StatusTab {
   switch (status) {
@@ -121,7 +122,8 @@ export function DraftsView({
         return false;
       }
       if (q) {
-        const matchMsg = item.commit_message.toLowerCase().includes(q) || item.title.toLowerCase().includes(q);
+        const matchMsg =
+          item.commit_message.toLowerCase().includes(q) || item.title.toLowerCase().includes(q);
         const matchBranch = item.target_branch.toLowerCase().includes(q);
         const matchHash = item.commit_hash?.toLowerCase().includes(q) || false;
         const matchFile = item.files.some((f) => f.path.toLowerCase().includes(q));
@@ -135,12 +137,15 @@ export function DraftsView({
   const groupedItems = useMemo(() => {
     const map = new Map<string, QueueItem[]>();
     for (const item of filteredItems) {
-      const group = getDateGroup(item.scheduled_time || item.updated_at);
+      const group = getDateGroup(item.scheduled_time);
       if (!map.has(group)) map.set(group, []);
       map.get(group)!.push(item);
     }
     return map;
   }, [filteredItems]);
+
+  const allVisibleSelected =
+    filteredItems.length > 0 && filteredItems.every((i) => selectedIds.has(i.id));
 
   const toggleSelect = (id: number) => {
     setSelectedIds((prev) => {
@@ -152,7 +157,7 @@ export function DraftsView({
   };
 
   const selectAllVisible = () => {
-    if (selectedIds.size === filteredItems.length) {
+    if (allVisibleSelected) {
       setSelectedIds(new Set());
     } else {
       setSelectedIds(new Set(filteredItems.map((i) => i.id)));
@@ -161,33 +166,52 @@ export function DraftsView({
 
   const selectedItems = useMemo(
     () => items.filter((i) => selectedIds.has(i.id)),
-    [items, selectedIds]
+    [items, selectedIds],
   );
 
   const allSelectedAreDrafts = useMemo(
     () => selectedItems.length > 0 && selectedItems.every((i) => i.status === "Draft"),
-    [selectedItems]
+    [selectedItems],
+  );
+
+  const executableSelectedItems = useMemo(
+    () =>
+      selectedItems.filter(
+        (i) => i.status === "Scheduled" || i.status === "Paused" || i.status === "PushPending",
+      ),
+    [selectedItems],
   );
 
   const handleBulkDelete = async () => {
+    if (selectedItems.length === 0) return;
+    const confirmed = window.confirm(
+      `Delete ${selectedItems.length} selected queue item${selectedItems.length === 1 ? "" : "s"}? This cannot be undone.`,
+    );
+    if (!confirmed) return;
     try {
       await Promise.all(selectedItems.map((i) => api.removeQueueItem(i.id)));
       setSelectedIds(new Set());
       onQueueChanged();
     } catch (e) {
       console.error(e);
+      window.alert(`Failed to delete selected items: ${String(e)}`);
     }
   };
 
   const handleBulkRunNow = async () => {
-    try {
-      for (const item of selectedItems) {
+    if (executableSelectedItems.length === 0) return;
+    const errors: string[] = [];
+    for (const item of executableSelectedItems) {
+      try {
         await api.executeItem(item.id, repoPath);
+      } catch (e) {
+        errors.push(`#${item.id}: ${String(e)}`);
       }
-      setSelectedIds(new Set());
-      onQueueChanged();
-    } catch (e) {
-      console.error(e);
+    }
+    setSelectedIds(new Set());
+    onQueueChanged();
+    if (errors.length > 0) {
+      window.alert(`Some items failed to run:\n${errors.join("\n")}`);
     }
   };
 
@@ -226,7 +250,10 @@ export function DraftsView({
           ).map(({ id, label, count }) => (
             <button
               key={id}
-              onClick={() => setActiveTab(id)}
+              onClick={() => {
+                setActiveTab(id);
+                setSelectedIds(new Set());
+              }}
               className={`flex items-center gap-1.5 rounded-[var(--radius-control)] px-2.5 py-1 text-xs font-semibold transition-all cursor-pointer ${
                 activeTab === id
                   ? "bg-[var(--color-surface-2)] text-[var(--color-text)] border border-[var(--color-border-strong)] shadow-sm"
@@ -256,7 +283,7 @@ export function DraftsView({
               onClick={selectAllVisible}
               className="rounded-[var(--radius-control)] px-2 py-1 text-xs text-[var(--color-muted)] hover:text-[var(--color-text)] hover:bg-[var(--color-surface-2)] cursor-pointer"
             >
-              {selectedIds.size === filteredItems.length ? "Deselect all" : "Select all"}
+              {allVisibleSelected ? "Deselect all" : "Select all"}
             </button>
           )}
           <div className="relative">
@@ -276,17 +303,31 @@ export function DraftsView({
         <div className="flex shrink-0 items-center justify-between border-b border-[var(--color-border)] bg-[color-mix(in_srgb,var(--color-accent)_10%,transparent)] px-4 py-2 text-xs text-[var(--color-accent)] animate-fadeIn">
           <div className="flex items-center gap-2 font-semibold">
             <Check className="h-4 w-4" />
-            <span>{selectedIds.size} draft{selectedIds.size === 1 ? "" : "s"} selected</span>
+            <span>
+              {selectedIds.size} draft{selectedIds.size === 1 ? "" : "s"} selected
+            </span>
           </div>
           <div className="flex items-center gap-2">
             <Button
               variant="primary"
               disabled={!allSelectedAreDrafts}
-              onClick={() => { onSchedule(selectedItems); setSelectedIds(new Set()); }}
+              onClick={() => {
+                onSchedule(selectedItems);
+                setSelectedIds(new Set());
+              }}
             >
               <CalendarClock className="h-3.5 w-3.5" /> Schedule Selected
             </Button>
-            <Button variant="default" onClick={handleBulkRunNow}>
+            <Button
+              variant="default"
+              disabled={executableSelectedItems.length === 0}
+              onClick={handleBulkRunNow}
+              title={
+                executableSelectedItems.length === 0
+                  ? "Select Scheduled, Paused, or PushPending items to run"
+                  : undefined
+              }
+            >
               <Play className="h-3.5 w-3.5 text-[var(--color-accent)]" /> Run Now
             </Button>
             <Button variant="default" onClick={handleBulkExport}>
@@ -315,36 +356,40 @@ export function DraftsView({
           />
         ) : (
           <div className="max-w-4xl mx-auto flex flex-col gap-6">
-            {["Today", "Tomorrow", "This Week", "Earlier", "Pending Schedule", "Upcoming"].map((groupName) => {
-              const groupItems = groupedItems.get(groupName);
-              if (!groupItems || groupItems.length === 0) return null;
+            {["Today", "Tomorrow", "This Week", "Earlier", "Pending Schedule", "Upcoming"].map(
+              (groupName) => {
+                const groupItems = groupedItems.get(groupName);
+                if (!groupItems || groupItems.length === 0) return null;
 
-              return (
-                <div key={groupName} className="animate-fadeIn">
-                  <div className="sticky top-0 z-10 mb-3 border-b border-[var(--color-border)] bg-[var(--color-bg)] pb-1 text-[11px] font-bold uppercase tracking-wider text-[var(--color-faint)]">
-                    {groupName} ({groupItems.length})
+                return (
+                  <div key={groupName} className="animate-fadeIn">
+                    <div className="sticky top-0 z-10 mb-3 border-b border-[var(--color-border)] bg-[var(--color-bg)] pb-1 text-[11px] font-bold uppercase tracking-wider text-[var(--color-faint)]">
+                      {groupName} ({groupItems.length})
+                    </div>
+                    <div className="flex flex-col gap-2">
+                      {groupItems.map((item) => (
+                        <QueueItemCard
+                          key={item.id}
+                          item={item}
+                          isSelected={selectedIds.has(item.id)}
+                          isExpanded={expandedId === item.id}
+                          onToggleSelect={() => toggleSelect(item.id)}
+                          onToggleExpand={() =>
+                            setExpandedId(expandedId === item.id ? null : item.id)
+                          }
+                          onEdit={() => onEdit(item)}
+                          onSchedule={() => onSchedule([item])}
+                          onReschedule={() => onReschedule(item)}
+                          onRunNow={() => onRunNow(item.id)}
+                          onReturnToDraft={() => onReturnToDraft(item.id)}
+                          onDelete={() => onRemove(item.id)}
+                        />
+                      ))}
+                    </div>
                   </div>
-                  <div className="flex flex-col gap-2">
-                    {groupItems.map((item) => (
-                      <QueueItemCard
-                        key={item.id}
-                        item={item}
-                        isSelected={selectedIds.has(item.id)}
-                        isExpanded={expandedId === item.id}
-                        onToggleSelect={() => toggleSelect(item.id)}
-                        onToggleExpand={() => setExpandedId(expandedId === item.id ? null : item.id)}
-                        onEdit={() => onEdit(item)}
-                        onSchedule={() => onSchedule([item])}
-                        onReschedule={() => onReschedule(item)}
-                        onRunNow={() => onRunNow(item.id)}
-                        onReturnToDraft={() => onReturnToDraft(item.id)}
-                        onDelete={() => onRemove(item.id)}
-                      />
-                    ))}
-                  </div>
-                </div>
-              );
-            })}
+                );
+              },
+            )}
           </div>
         )}
       </div>
@@ -509,9 +554,14 @@ function QueueItemCard({
             </div>
             <div className="flex flex-col gap-1 max-h-36 overflow-y-auto">
               {item.files.map((f) => (
-                <div key={f.path} className="flex items-center justify-between rounded border border-[var(--color-border)] bg-[var(--color-surface)] px-2.5 py-1 font-[family-name:var(--font-mono)] text-[11px] text-[var(--color-text)]">
+                <div
+                  key={f.path}
+                  className="flex items-center justify-between rounded border border-[var(--color-border)] bg-[var(--color-surface)] px-2.5 py-1 font-[family-name:var(--font-mono)] text-[11px] text-[var(--color-text)]"
+                >
                   <span>{f.path}</span>
-                  <span className="text-[10px] uppercase tracking-wider text-[var(--color-faint)]">{f.change_type}</span>
+                  <span className="text-[10px] uppercase tracking-wider text-[var(--color-faint)]">
+                    {f.change_type}
+                  </span>
                 </div>
               ))}
             </div>

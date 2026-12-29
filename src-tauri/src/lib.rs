@@ -1,65 +1,58 @@
 mod commands;
-pub mod execution;
 pub mod db;
+pub mod execution;
 
 use db::Db;
-use tauri::Manager;
-use tauri_plugin_notification::NotificationExt;
-use tauri_plugin_dialog::DialogExt;
-use tauri::tray::{TrayIconBuilder, TrayIconEvent, MouseButton, MouseButtonState};
 use tauri::menu::{MenuBuilder, MenuItemBuilder};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::Manager;
+use tauri_plugin_dialog::DialogExt;
+use tauri_plugin_notification::NotificationExt;
 
 /// Per-repository execution lock registry.
 /// Prevents concurrent Git operations on the same repository.
 #[derive(Clone)]
-pub struct ExecutionLocks(std::sync::Arc<std::sync::Mutex<std::collections::HashMap<i64, std::sync::Arc<std::sync::Mutex<()>>>>>);
+pub struct ExecutionLocks(
+    std::sync::Arc<
+        std::sync::Mutex<std::collections::HashMap<i64, std::sync::Arc<std::sync::Mutex<()>>>>,
+    >,
+);
+
+/// Cached tray window preferences to avoid locking SQLite on every resize event.
+pub static CLOSE_TO_TRAY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+pub static MINIMIZE_TO_TRAY: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+impl Default for ExecutionLocks {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 
 impl ExecutionLocks {
     pub fn new() -> Self {
-        Self(std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())))
+        Self(std::sync::Arc::new(std::sync::Mutex::new(
+            std::collections::HashMap::new(),
+        )))
     }
 
     /// Get or create a lock for the given repository ID.
     pub fn get_lock(&self, repo_id: i64) -> std::sync::Arc<std::sync::Mutex<()>> {
-        let mut map = self.0.lock().unwrap();
+        let mut map = self.0.lock().unwrap_or_else(|e| e.into_inner());
         map.entry(repo_id)
             .or_insert_with(|| std::sync::Arc::new(std::sync::Mutex::new(())))
             .clone()
     }
-}
 
-#[cfg(test)]
-mod lock_tests {
-    use super::ExecutionLocks;
-    use std::sync::mpsc;
-    use std::thread;
-
-    #[test]
-    fn same_repository_lock_serializes_mutation_boundary() {
-        let locks = ExecutionLocks::new();
-        let first = locks.get_lock(1);
-        let guard = first.lock().unwrap();
-        let second = locks.get_lock(1);
-        let (tx, rx) = mpsc::channel();
-        let handle = thread::spawn(move || {
-            let _guard = second.lock().unwrap();
-            tx.send(()).unwrap();
-        });
-        assert!(rx.recv_timeout(std::time::Duration::from_millis(50)).is_err());
-        drop(guard);
-        assert!(rx.recv_timeout(std::time::Duration::from_secs(1)).is_ok());
-        handle.join().unwrap();
-    }
-
-    #[test]
-    fn different_repository_locks_do_not_block_each_other() {
-        let locks = ExecutionLocks::new();
-        let first = locks.get_lock(1);
-        let _guard = first.lock().unwrap();
-        let second = locks.get_lock(2);
-        assert!(second.try_lock().is_ok());
+    /// Evict a removed repository's lock entry so the registry cannot leak.
+    pub fn remove_lock(&self, repo_id: i64) {
+        let mut map = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        map.remove(&repo_id);
     }
 }
+
+/// Optional notification callback used by the scheduler and missed-schedule recovery.
+pub type Notifier<'a> = &'a dyn Fn(&str, &str);
 
 pub fn now_secs() -> i64 {
     std::time::SystemTime::now()
@@ -68,27 +61,33 @@ pub fn now_secs() -> i64 {
         .unwrap_or(0)
 }
 
-pub fn handle_missed_schedules(db: &Db, notifier: Option<&dyn Fn(&str, &str)>) {
+pub fn handle_missed_schedules(db: &Db, notifier: Option<Notifier<'_>>) {
     let now = now_secs();
     let overdue_items = {
         let conn = db.0.lock().unwrap();
         let mut stmt = match conn.prepare(
             "SELECT qi.id, qi.title, qi.scheduled_time
              FROM queue_items qi
-             WHERE qi.status = 'Scheduled' AND qi.scheduled_time < ?1"
+             WHERE qi.status = 'Scheduled' AND qi.scheduled_time < ?1",
         ) {
             Ok(s) => s,
             Err(_) => return,
         };
-        let rows = stmt.query_map([now], |r| {
-            Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?))
-        }).and_then(|rs| {
-            let mut items = Vec::new();
-            for r in rs {
-                items.push(r?);
-            }
-            Ok(items)
-        });
+        let rows = stmt
+            .query_map([now], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, i64>(2)?,
+                ))
+            })
+            .and_then(|rs| {
+                let mut items = Vec::new();
+                for r in rs {
+                    items.push(r?);
+                }
+                Ok(items)
+            });
         rows.unwrap_or_default()
     };
 
@@ -106,7 +105,9 @@ pub fn handle_missed_schedules(db: &Db, notifier: Option<&dyn Fn(&str, &str)>) {
             let _ = db.mark_items_skipped(&item_ids);
             for (id, title, _) in &overdue_items {
                 let _ = db.add_activity_event(
-                    "warning", None, Some(*id),
+                    "warning",
+                    None,
+                    Some(*id),
                     "missed_schedule_skipped",
                     &format!("Missed schedule for '{}' was skipped.", title),
                     None,
@@ -123,9 +124,14 @@ pub fn handle_missed_schedules(db: &Db, notifier: Option<&dyn Fn(&str, &str)>) {
             let _ = db.mark_items_paused(&item_ids, "MISSED_SCHEDULE: Pending user decision");
             for (id, title, _) in &overdue_items {
                 let _ = db.add_activity_event(
-                    "warning", None, Some(*id),
+                    "warning",
+                    None,
+                    Some(*id),
                     "missed_schedule_paused",
-                    &format!("Missed schedule for '{}' paused. Pending user decision.", title),
+                    &format!(
+                        "Missed schedule for '{}' paused. Pending user decision.",
+                        title
+                    ),
                     None,
                 );
             }
@@ -147,7 +153,9 @@ pub fn handle_missed_schedules(db: &Db, notifier: Option<&dyn Fn(&str, &str)>) {
                 for (id, title, old_t) in &sorted {
                     let new_t = old_t + shift;
                     let _ = db.add_activity_event(
-                        "info", None, Some(*id),
+                        "info",
+                        None,
+                        Some(*id),
                         "missed_schedule_redistributed",
                         &format!("Redistributed '{}' from {} to {}.", title, old_t, new_t),
                         None,
@@ -156,7 +164,10 @@ pub fn handle_missed_schedules(db: &Db, notifier: Option<&dyn Fn(&str, &str)>) {
                 if let Some(f) = notifier {
                     f(
                         "Missed Schedule",
-                        &format!("{} missed commits redistributed to new times.", overdue_items.len()),
+                        &format!(
+                            "{} missed commits redistributed to new times.",
+                            overdue_items.len()
+                        ),
                     );
                 }
             }
@@ -165,7 +176,9 @@ pub fn handle_missed_schedules(db: &Db, notifier: Option<&dyn Fn(&str, &str)>) {
             // "run_immediately" (default): Do nothing, let background scheduler loop execute them.
             for (id, title, _) in &overdue_items {
                 let _ = db.add_activity_event(
-                    "info", None, Some(*id),
+                    "info",
+                    None,
+                    Some(*id),
                     "missed_schedule_run_immediately",
                     &format!("Missed schedule for '{}' will run immediately.", title),
                     None,
@@ -175,7 +188,7 @@ pub fn handle_missed_schedules(db: &Db, notifier: Option<&dyn Fn(&str, &str)>) {
     }
 }
 
-pub fn tick_scheduler(db: &Db, locks: &ExecutionLocks, notifier: Option<&dyn Fn(&str, &str)>) {
+pub fn tick_scheduler(db: &Db, locks: &ExecutionLocks, notifier: Option<Notifier<'_>>) {
     let now = now_secs();
     let due_items = match db.get_due_items(now) {
         Ok(items) => items,
@@ -192,7 +205,8 @@ pub fn tick_scheduler(db: &Db, locks: &ExecutionLocks, notifier: Option<&dyn Fn(
     let prefs = db.get_app_preferences();
 
     // Group due items by repository_id to serialize execution
-    let mut groups: std::collections::HashMap<i64, Vec<db::DueItemInfo>> = std::collections::HashMap::new();
+    let mut groups: std::collections::HashMap<i64, Vec<db::DueItemInfo>> =
+        std::collections::HashMap::new();
     for item in due_items {
         // Check backoff constraint if retry_count > 0
         if item.retry_count > 0 {
@@ -209,6 +223,7 @@ pub fn tick_scheduler(db: &Db, locks: &ExecutionLocks, notifier: Option<&dyn Fn(
         groups.entry(item.repository_id).or_default().push(item);
     }
 
+    let global_mode = db.get_execution_mode();
     for (_repo_id, items) in groups {
         if items.is_empty() {
             continue;
@@ -222,9 +237,10 @@ pub fn tick_scheduler(db: &Db, locks: &ExecutionLocks, notifier: Option<&dyn Fn(
                 Ok(hash) => {
                     if prefs.notify_push {
                         if let Some(f) = notifier {
+                            let short_hash = hash.get(..7).unwrap_or(hash.as_str());
                             f(
                                 "GitOutbox Success",
-                                &format!("Successfully pushed retry commit {}", &hash[..7]),
+                                &format!("Successfully pushed retry commit {}", short_hash),
                             );
                         }
                     }
@@ -232,10 +248,7 @@ pub fn tick_scheduler(db: &Db, locks: &ExecutionLocks, notifier: Option<&dyn Fn(
                 Err(err) => {
                     if prefs.notify_failure {
                         if let Some(f) = notifier {
-                            f(
-                                "GitOutbox Error",
-                                &format!("Push retry failed: {}", err),
-                            );
+                            f("GitOutbox Error", &format!("Push retry failed: {}", err));
                         }
                     }
                 }
@@ -252,13 +265,23 @@ pub fn tick_scheduler(db: &Db, locks: &ExecutionLocks, notifier: Option<&dyn Fn(
                 continue;
             }
             let repo_path = &item.repository_path;
+            let effective_mode = if item.execution_mode == "commit" {
+                global_mode.as_str()
+            } else {
+                item.execution_mode.as_str()
+            };
 
-            if item.execution_mode == "push_at_end" {
+            if effective_mode == "push_at_end" {
                 // Collect contiguous push_at_end items
                 let mut batch_ids = Vec::new();
-                for j in idx..items.len() {
-                    if items[j].status == "Scheduled" && items[j].execution_mode == "push_at_end" {
-                        batch_ids.push(items[j].id);
+                for candidate in items.iter().skip(idx) {
+                    let cand_mode = if candidate.execution_mode == "commit" {
+                        global_mode.as_str()
+                    } else {
+                        candidate.execution_mode.as_str()
+                    };
+                    if candidate.status == "Scheduled" && cand_mode == "push_at_end" {
+                        batch_ids.push(candidate.id);
                     } else {
                         break;
                     }
@@ -271,7 +294,10 @@ pub fn tick_scheduler(db: &Db, locks: &ExecutionLocks, notifier: Option<&dyn Fn(
                                 if let Some(f) = notifier {
                                     f(
                                         "GitOutbox Success",
-                                        &format!("Successfully committed and pushed batch of {} items", committed.len()),
+                                        &format!(
+                                            "Successfully committed and pushed batch of {} items",
+                                            committed.len()
+                                        ),
                                     );
                                 }
                             }
@@ -296,16 +322,20 @@ pub fn tick_scheduler(db: &Db, locks: &ExecutionLocks, notifier: Option<&dyn Fn(
             } else {
                 match execution::execute_item(db, locks, item.id, repo_path) {
                     Ok(hash) => {
-                        let should_notify = if item.execution_mode == "commit_only" {
+                        let should_notify = if effective_mode == "commit_only" {
                             prefs.notify_commit
                         } else {
                             prefs.notify_commit || prefs.notify_push
                         };
                         if should_notify {
                             if let Some(f) = notifier {
+                                let short_hash = hash.get(..7).unwrap_or(hash.as_str());
                                 f(
                                     "GitOutbox Success",
-                                    &format!("Successfully completed scheduled commit {}", &hash[..7]),
+                                    &format!(
+                                        "Successfully completed scheduled commit {}",
+                                        short_hash
+                                    ),
                                 );
                             }
                         }
@@ -386,12 +416,13 @@ pub fn run() {
                 .tooltip("GitOutbox — prepare work now, ship it on your schedule.")
                 .icon(app.default_window_icon().unwrap().clone())
                 .show_menu_on_left_click(false)
-                .on_tray_icon_event(|tray, event| match event {
-                    TrayIconEvent::Click {
+                .on_tray_icon_event(|tray, event| {
+                    if let TrayIconEvent::Click {
                         button: MouseButton::Left,
                         button_state: MouseButtonState::Up,
                         ..
-                    } => {
+                    } = event
+                    {
                         let app = tray.app_handle();
                         if let Some(window) = app.get_webview_window("main") {
                             let _ = window.unminimize();
@@ -399,7 +430,6 @@ pub fn run() {
                             let _ = window.set_focus();
                         }
                     }
-                    _ => {}
                 })
                 .build(app)?;
 
@@ -427,9 +457,9 @@ pub fn run() {
                 "quit" => {
                     let db = app.state::<Db>();
                     let has_active = {
-                        if let Ok(conn) = db.0.lock() {
+                        if let Ok(conn) = db.conn() {
                             let count: i64 = conn.query_row(
-                                "SELECT COUNT(*) FROM queue_items WHERE status IN ('Scheduled', 'Validating', 'Staging', 'Committing', 'Pushing')",
+                                "SELECT COUNT(*) FROM queue_items WHERE status IN ('Scheduled', 'Running', 'PushPending')",
                                 [],
                                 |r| r.get(0),
                             ).unwrap_or(0);
@@ -438,7 +468,7 @@ pub fn run() {
                             false
                         }
                     };
-                    
+
                     if has_active {
                         let confirm = app.dialog()
                             .message("Scheduled work is active. Exiting GitOutbox will pause scheduled commits until the app runs again.")
@@ -458,7 +488,10 @@ pub fn run() {
             let db_clone = db.clone();
             let locks = ExecutionLocks::new();
             let locks_clone = locks.clone();
-            let start_minimized = db.get_app_preferences().start_minimized;
+            let prefs = db.get_app_preferences();
+            let start_minimized = prefs.start_minimized;
+            CLOSE_TO_TRAY.store(prefs.close_to_tray, std::sync::atomic::Ordering::Relaxed);
+            MINIMIZE_TO_TRAY.store(prefs.minimize_to_tray, std::sync::atomic::Ordering::Relaxed);
 
             app.manage(db);
             app.manage(locks);
@@ -469,20 +502,25 @@ pub fn run() {
                 }
             }
 
-            // Spawn the background scheduler loop (skips tick if paused)
+            // Spawn the background scheduler loop (runs blocking work on spawn_blocking)
             let app_handle_clone2 = app_handle.clone();
             tauri::async_runtime::spawn(async move {
-                let loop_notifier = move |title: &str, body: &str| {
-                    let _ = app_handle_clone2.notification()
-                        .builder()
-                        .title(title)
-                        .body(body)
-                        .show();
-                };
                 loop {
                     tokio::time::sleep(std::time::Duration::from_secs(5)).await;
                     if !commands::SCHEDULER_PAUSED.load(std::sync::atomic::Ordering::Relaxed) {
-                        tick_scheduler(&db_clone, &locks_clone, Some(&loop_notifier));
+                        let db_tick = db_clone.clone();
+                        let locks_tick = locks_clone.clone();
+                        let app_tick = app_handle_clone2.clone();
+                        let _ = tauri::async_runtime::spawn_blocking(move || {
+                            let loop_notifier = move |title: &str, body: &str| {
+                                let _ = app_tick.notification()
+                                    .builder()
+                                    .title(title)
+                                    .body(body)
+                                    .show();
+                            };
+                            tick_scheduler(&db_tick, &locks_tick, Some(&loop_notifier));
+                        }).await;
                     }
                 }
             });
@@ -491,17 +529,16 @@ pub fn run() {
         })
         .on_window_event(|window, event| match event {
             tauri::WindowEvent::CloseRequested { api, .. } => {
-                let prefs = window.app_handle().state::<Db>().get_app_preferences();
-                if prefs.close_to_tray {
+                if CLOSE_TO_TRAY.load(std::sync::atomic::Ordering::Relaxed) {
                     api.prevent_close();
                     let _ = window.hide();
                 }
             }
-            tauri::WindowEvent::Resized(_) => {
-                let prefs = window.app_handle().state::<Db>().get_app_preferences();
-                if prefs.minimize_to_tray && window.is_minimized().unwrap_or(false) {
-                    let _ = window.hide();
-                }
+            tauri::WindowEvent::Resized(_)
+                if MINIMIZE_TO_TRAY.load(std::sync::atomic::Ordering::Relaxed)
+                    && window.is_minimized().unwrap_or(false) =>
+            {
+                let _ = window.hide();
             }
             _ => {}
         })
@@ -553,4 +590,39 @@ pub fn run() {
 
         .run(tauri::generate_context!())
         .expect("error while running GitOutbox");
+}
+
+#[cfg(test)]
+mod lock_tests {
+    use super::ExecutionLocks;
+    use std::sync::mpsc;
+    use std::thread;
+
+    #[test]
+    fn same_repository_lock_serializes_mutation_boundary() {
+        let locks = ExecutionLocks::new();
+        let first = locks.get_lock(1);
+        let guard = first.lock().unwrap();
+        let second = locks.get_lock(1);
+        let (tx, rx) = mpsc::channel();
+        let handle = thread::spawn(move || {
+            let _guard = second.lock().unwrap();
+            tx.send(()).unwrap();
+        });
+        assert!(rx
+            .recv_timeout(std::time::Duration::from_millis(50))
+            .is_err());
+        drop(guard);
+        assert!(rx.recv_timeout(std::time::Duration::from_secs(1)).is_ok());
+        handle.join().unwrap();
+    }
+
+    #[test]
+    fn different_repository_locks_do_not_block_each_other() {
+        let locks = ExecutionLocks::new();
+        let first = locks.get_lock(1);
+        let _guard = first.lock().unwrap();
+        let second = locks.get_lock(2);
+        assert!(second.try_lock().is_ok());
+    }
 }

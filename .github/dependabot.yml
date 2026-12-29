@@ -9,8 +9,20 @@ updates:
       npm-dependencies:
         patterns:
           - "*"
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
 
-  # Maintain Cargo (Rust) dependencies
+  # Maintain Cargo workspace dependencies (includes root workspace and src-tauri)
+  - package-ecosystem: "cargo"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    groups:
+      cargo-dependencies:
+        patterns:
+          - "*"
+
   - package-ecosystem: "cargo"
     directory: "/src-tauri"
     schedule:

@@ -12,7 +12,7 @@
 [![Frontend - React](https://img.shields.io/badge/Frontend-React-61DAFB?logo=react&logoColor=black)](https://github.com/i-ayushsingh/gitoutbox)
 [![Typed - TypeScript](https://img.shields.io/badge/Typed-TypeScript-3178C6?logo=typescript&logoColor=white)](https://github.com/i-ayushsingh/gitoutbox)
 [![License - MIT](https://img.shields.io/badge/License-MIT-blue)](LICENSE)
-[![Version - v0.1.0](https://img.shields.io/badge/Version-v0.1.0-green)](CHANGELOG.md)
+[![Version - v0.2.2](https://img.shields.io/badge/Version-v0.2.2-green)](CHANGELOG.md)
 [![Open Source - Yes](https://img.shields.io/badge/Open%20Source-Yes-brightgreen)](https://github.com/i-ayushsingh/gitoutbox)
 
 GitOutbox is a local-first, Windows-first desktop Git scheduling utility. It allows developers to organize changed files into draft commits, compose messages (manually or via variables-based templates), and schedule them to be automatically committed and pushed in the background.
@@ -40,7 +40,7 @@ Instead of committing your changes immediately, you group files into drafts, ass
 * **Draft Commits Queue**: Group specific changed files, select their target branch, and write or select message templates.
 * **System Tray Worker**: Hides to the system tray on window close, executing due items in the background.
 * **Four Spacing Distributions**: Distribute commits exactly on time, at fixed intervals, within daily active windows, or allocated across multiple days.
-* **Seed-based Spacing**: Generate variable, natural-looking intervals between commits using a deterministic seeded PRNG.
+* **Seed-based Spacing**: Generate deterministic, non-uniform delivery schedules across a window using a seeded PRNG so users can stagger commits and review load with visible execution times.
 * **Commit Templates**: Seeded templates that automatically resolve file and repository variables (`{stem}`, `{directory}`, etc.) independently per-file.
 * **Durable SQLite Database**: Persists all states, schedules, templates, and history logs in a local SQLite database (no in-memory loss).
 * **Missed-Schedule Recovery**: Handle execution for items missed while your PC was shut down or asleep (Run immediately, Skip, Ask, or Redistribute).
@@ -76,7 +76,7 @@ flowchart TD
 GitOutbox operates under a strict, non-destructive safety contract:
 * **No Wildcard Staging**: Stages files strictly by their explicit relative paths. It never runs broad directory adds like `git add .`.
 * **Double-Verification Gate**: Inspects the Git index after staging. If the index contains any files not explicitly assigned to the draft, the transaction rolls back.
-* **Fingerprint Safeguard**: Calculates SHA-256 content hashes of files at scheduling time. If the files are edited in your workspace before execution, the item pauses to prevent committing stale or broken code.
+* **Fingerprint Safeguard**: Records Git object hashes of files at scheduling time (`git hash-object -- <path>`, SHA-1 in standard repositories or SHA-256 in SHA-256 repos). If the files are edited in your workspace before execution, the item pauses to prevent committing stale or broken code.
 * **Pre-staged Protection**: If you already have changes staged in the repository, GitOutbox blocks execution to avoid absorbing your active work.
 * **No Workspace Mutations**: Will never auto-checkout, stash, reset, or force-push.
 * **Conflict Isolation**: Blocks execution if a merge, rebase, cherry-pick, revert, or bisect is in progress on the repository.
@@ -168,7 +168,7 @@ For details, refer to the [Architecture Guide](docs/architecture.md).
 * **Mid-Term (v0.3.0)**: Pre-execution shell script check gates, multi-branch target queues, and visual git diff split screens.
 * **Long-Term (v0.4.0+)**: Multi-platform releases (macOS and Linux), scheduled background pulls, and a companion CLI.
 
-For details, refer to the [Roadmap Guide](ROADMAP.md).
+For the approved product direction and next-release roadmap, see [docs/product/GitOutbox-PRD.md](docs/product/GitOutbox-PRD.md), [docs/product/DECISIONS.md](docs/product/DECISIONS.md), and [docs/product/ROADMAP.md](docs/product/ROADMAP.md). For historical v0.1–v0.2 notes, refer to the [Roadmap Guide](ROADMAP.md).
 
 ---
 

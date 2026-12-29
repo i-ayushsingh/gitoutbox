@@ -8,7 +8,7 @@ Thank you for using GitOutbox! We want to ensure you have a smooth experience. P
 
 For general questions, configuration help, or discussing ideas with the community:
 * **GitHub Discussions**: Open a thread in the [Discussions](https://github.com/i-ayushsingh/gitoutbox/discussions) tab of our repository.
-* **FAQ**: Check out our [Frequently Asked Questions Guide](file:///c:/Projects/Gitlater/docs/faq.md) for quick answers to common issues.
+* **FAQ**: Check out our [Frequently Asked Questions Guide](docs/faq.md) for quick answers to common issues.
 
 ---
 
@@ -18,7 +18,7 @@ If you encounter unexpected behavior, crashes, or failed executions:
 1. **Search Existing Issues**: Look through active [GitHub Issues](https://github.com/i-ayushsingh/gitoutbox/issues) to see if the bug has already been reported.
 2. **Collect Logs**:
    * Inspect the Activity tab in the GitOutbox UI to locate the error trace.
-   * On Windows, check the application data logs folder at: `C:\Users\<username>\AppData\Roaming\app.gitoutbox.desktop\logs`.
+   * Inspect the **Activity** tab in the GitOutbox UI (or use Export Logs in Settings) to locate the error trace. *(Events are stored locally in `%APPDATA%\app.gitoutbox.desktop\gitoutbox.db`; file logging is not yet implemented.)*
 3. **Open a Bug Report**: If the bug is new, open a [Bug Report Issue](https://github.com/i-ayushsingh/gitoutbox/issues/new) on GitHub. Please include:
    * Steps to reproduce the issue.
    * Staging log outputs and error messages.
@@ -35,4 +35,4 @@ We welcome ideas for new features!
 
 ## 4. Security Vulnerabilities
 
-If you discover a security vulnerability, please **do not** file a public issue. Refer to our [SECURITY.md](file:///c:/Projects/Gitlater/SECURITY.md) for instructions on how to report it privately.
+If you discover a security vulnerability, please **do not** file a public issue. Refer to our [SECURITY.md](SECURITY.md) for instructions on how to report it privately.

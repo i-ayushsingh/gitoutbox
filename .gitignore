@@ -37,7 +37,14 @@ pnpm-debug.log*
 *.sw?
 
 # Agent & Internal Workspace configurations
+# Custom GitOutbox contributor skills under .agents/skills/gitoutbox-* are tracked.
 .opencode/
-.agents/
 Internal development workspace/
+.agents/*
+!.agents/skills/
+.agents/skills/*
+!.agents/skills/gitoutbox-*/
+.agents/skills/gitoutbox-desktop-ui/
+.agents/skills/gitoutbox-git-safety/
+.agents/skills/gitoutbox-tauri-desktop-testing/
 

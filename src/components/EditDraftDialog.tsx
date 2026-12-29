@@ -1,11 +1,6 @@
 import { useEffect, useState } from "react";
 import { X, AlertTriangle, Plus, Trash2 } from "lucide-react";
-import {
-  type Change,
-  type QueueItem,
-  type QueueItemFile,
-  type Template,
-} from "../lib/ipc";
+import type { Change, QueueItem, QueueItemFile, Template } from "../lib/ipc";
 import { expandTemplate, usesSingleFileVariable } from "../lib/templates";
 import { Button } from "./ui";
 
@@ -52,13 +47,17 @@ export function EditDraftDialog({
   if (!open || !item) return null;
 
   const ctx = { repo: repoName, branch: targetBranch || branch };
-  const preview = expandTemplate(commitMessage, files.map((f) => ({ path: f.path })), ctx);
+  const preview = expandTemplate(
+    commitMessage,
+    files.map((f) => ({ path: f.path })),
+    ctx,
+  );
   const warnsSingleVar = files.length > 1 && usesSingleFileVariable(commitMessage);
 
   // Available files: changes not already in this draft and not owned by another draft.
   const currentPaths = new Set(files.map((f) => f.path));
   const availableChanges = changes.filter(
-    (c) => !currentPaths.has(c.path) && !assignedPaths.has(c.path)
+    (c) => !currentPaths.has(c.path) && !assignedPaths.has(c.path),
   );
 
   const applyTemplate = (name: string) => {
@@ -93,7 +92,10 @@ export function EditDraftDialog({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" onClick={onClose}>
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4"
+      onClick={onClose}
+    >
       <div
         className="w-full max-w-lg max-h-[85vh] flex flex-col rounded-[var(--radius-dialog)] border border-[var(--color-border)] bg-[var(--color-surface)] shadow-xl"
         onClick={(e) => e.stopPropagation()}
@@ -121,7 +123,9 @@ export function EditDraftDialog({
             >
               <option value="">(keep current message)</option>
               {templates.map((t) => (
-                <option key={t.name} value={t.name}>{t.name}</option>
+                <option key={t.name} value={t.name}>
+                  {t.name}
+                </option>
               ))}
             </select>
           </label>
@@ -170,7 +174,8 @@ export function EditDraftDialog({
                 <code className="bg-[var(--color-surface-2)] px-1 py-0.5 rounded text-[10px]">{`{stem}`}</code>{" "}
                 or{" "}
                 <code className="bg-[var(--color-surface-2)] px-1 py-0.5 rounded text-[10px]">{`{filename}`}</code>
-                ) but this draft has {files.length} files. These variables cannot resolve and are replaced with placeholders.
+                ) but this draft has {files.length} files. These variables cannot resolve and are
+                replaced with placeholders.
               </span>
             </div>
           )}
@@ -190,11 +195,16 @@ export function EditDraftDialog({
             </div>
             <div className="rounded-[var(--radius-control)] border border-[var(--color-border)] bg-[var(--color-bg)]">
               {files.map((f) => (
-                <div key={f.path} className="flex items-center justify-between border-b border-[var(--color-border)] px-2 py-1 last:border-b-0">
+                <div
+                  key={f.path}
+                  className="flex items-center justify-between border-b border-[var(--color-border)] px-2 py-1 last:border-b-0"
+                >
                   <span className="min-w-0 flex-1 truncate font-[family-name:var(--font-mono)] text-xs text-[var(--color-text)]">
                     {f.path}
                   </span>
-                  <span className="mx-2 text-[10px] text-[var(--color-faint)]">{f.change_type}</span>
+                  <span className="mx-2 text-[10px] text-[var(--color-faint)]">
+                    {f.change_type}
+                  </span>
                   <button
                     onClick={() => removeFile(f.path)}
                     className="shrink-0 rounded p-0.5 text-[var(--color-muted)] hover:text-[var(--color-danger)]"
@@ -228,7 +238,9 @@ export function EditDraftDialog({
                     <span className="min-w-0 flex-1 truncate font-[family-name:var(--font-mono)] text-[var(--color-text)]">
                       {c.path}
                     </span>
-                    <span className="shrink-0 text-[10px] text-[var(--color-faint)]">{c.change_type}</span>
+                    <span className="shrink-0 text-[10px] text-[var(--color-faint)]">
+                      {c.change_type}
+                    </span>
                   </button>
                 ))}
               </div>

@@ -25,7 +25,7 @@ function fileParts(path: string): {
 export function expandTemplate(
   template: string,
   files: { path: string }[],
-  ctx: TemplateCtx
+  ctx: TemplateCtx,
 ): string {
   const isMulti = files.length > 1;
   const first = files[0]?.path ?? "";
@@ -49,11 +49,7 @@ export function expandTemplate(
 }
 
 /// Expand a template for a single file (used in batch one-draft-per-file).
-export function expandTemplateSingle(
-  template: string,
-  filePath: string,
-  ctx: TemplateCtx
-): string {
+export function expandTemplateSingle(template: string, filePath: string, ctx: TemplateCtx): string {
   const { filename, stem, extension, directory } = fileParts(filePath);
   return template
     .replaceAll("{filename}", filename)

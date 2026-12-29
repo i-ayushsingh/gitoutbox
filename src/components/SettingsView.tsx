@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import {
   Sliders,
   GitBranch,
@@ -85,6 +85,7 @@ export function SettingsView({
 
   // Git check state
   const [gitCheck, setGitCheck] = useState<GitCheckResult | null>(null);
+  const [gitCheckAttempted, setGitCheckAttempted] = useState(false);
   const [checkingGit, setCheckingGit] = useState(false);
   const [lastScanTime, setLastScanTime] = useState<string>("Just now");
   const [repoCount, setRepoCount] = useState<number>(0);
@@ -95,93 +96,156 @@ export function SettingsView({
   const [recentEvents, setRecentEvents] = useState<ActivityEvent[]>([]);
 
   // Updates state
-  const [autoUpdateCheck, setAutoUpdateCheck] = useState(() => localStorage.getItem("gitoutbox.auto_update_check") !== "0");
-  const [lastChecked, setLastChecked] = useState<string | null>(() => localStorage.getItem("gitoutbox.last_checked_update"));
+  const [autoUpdateCheck, setAutoUpdateCheck] = useState(
+    () => localStorage.getItem("gitoutbox.auto_update_check") !== "0",
+  );
+  const [lastChecked, setLastChecked] = useState<string | null>(() =>
+    localStorage.getItem("gitoutbox.last_checked_update"),
+  );
   const [checkingUpdate, setCheckingUpdate] = useState(false);
-  const [updateStatus, setUpdateStatus] = useState<"up_to_date" | "update_available" | "error">("up_to_date");
+  const [updateStatus, setUpdateStatus] = useState<"up_to_date" | "update_available" | "error">(
+    "up_to_date",
+  );
   const [latestVersion, setLatestVersion] = useState<{ tag: string; url: string } | null>(null);
   const [updateError, setUpdateError] = useState<string | null>(null);
 
   // General settings state
-  const [autostart, setAutostart] = useState(() => localStorage.getItem("gitoutbox.autostart") === "1");
-  const [startMinimized, setStartMinimized] = useState(() => localStorage.getItem("gitoutbox.start_minimized") === "1");
-  const [closeToTray, setCloseToTray] = useState(() => localStorage.getItem("gitoutbox.close_to_tray") !== "0");
-  const [minimizeToTray, setMinimizeToTray] = useState(() => localStorage.getItem("gitoutbox.minimize_to_tray") === "1");
+  const [autostart, setAutostart] = useState(
+    () => localStorage.getItem("gitoutbox.autostart") === "1",
+  );
+  const [startMinimized, setStartMinimized] = useState(
+    () => localStorage.getItem("gitoutbox.start_minimized") === "1",
+  );
+  const [closeToTray, setCloseToTray] = useState(
+    () => localStorage.getItem("gitoutbox.close_to_tray") !== "0",
+  );
+  const [minimizeToTray, setMinimizeToTray] = useState(
+    () => localStorage.getItem("gitoutbox.minimize_to_tray") === "1",
+  );
 
   // Notifications toggles state
-  const [notifyCommitSuccess, setNotifyCommitSuccess] = useState(() => localStorage.getItem("gitoutbox.notify_commit") !== "0");
-  const [notifyPushSuccess, setNotifyPushSuccess] = useState(() => localStorage.getItem("gitoutbox.notify_push") !== "0");
-  const [notifyFailure, setNotifyFailure] = useState(() => localStorage.getItem("gitoutbox.notify_failure") !== "0");
-  const [notifyMissed, setNotifyMissed] = useState(() => localStorage.getItem("gitoutbox.notify_missed") !== "0");
-  const [notifyUpdate, setNotifyUpdate] = useState(() => localStorage.getItem("gitoutbox.notify_update") !== "0");
+  const [notifyCommitSuccess, setNotifyCommitSuccess] = useState(
+    () => localStorage.getItem("gitoutbox.notify_commit") !== "0",
+  );
+  const [notifyPushSuccess, setNotifyPushSuccess] = useState(
+    () => localStorage.getItem("gitoutbox.notify_push") !== "0",
+  );
+  const [notifyFailure, setNotifyFailure] = useState(
+    () => localStorage.getItem("gitoutbox.notify_failure") !== "0",
+  );
+  const [notifyMissed, setNotifyMissed] = useState(
+    () => localStorage.getItem("gitoutbox.notify_missed") !== "0",
+  );
+  const [notifyUpdate, setNotifyUpdate] = useState(
+    () => localStorage.getItem("gitoutbox.notify_update") !== "0",
+  );
 
   // Advanced Export Logs Modal
   const [logsModalOpen, setLogsModalOpen] = useState(false);
   const [exportedLogs, setExportedLogs] = useState<string>("");
 
   useEffect(() => {
-    api.getExecutionMode().then((mode) => {
-      setExecutionMode(mode);
-      setModeLoading(false);
-    }).catch(() => setModeLoading(false));
+    api
+      .getExecutionMode()
+      .then((mode) => {
+        setExecutionMode(mode);
+        setModeLoading(false);
+      })
+      .catch(() => setModeLoading(false));
 
-    api.getMissedSchedulePolicy().then((policy) => {
-      setMissedPolicy(policy);
-      setPolicyLoading(false);
-    }).catch(() => setPolicyLoading(false));
+    api
+      .getMissedSchedulePolicy()
+      .then((policy) => {
+        setMissedPolicy(policy);
+        setPolicyLoading(false);
+      })
+      .catch(() => setPolicyLoading(false));
 
-    api.getSchedulerPaused().then((paused) => {
-      setSchedulerPaused(paused);
-    }).catch(() => {});
+    api
+      .getSchedulerPaused()
+      .then((paused) => {
+        setSchedulerPaused(paused);
+      })
+      .catch(() => {});
 
-    api.listRepositories().then((repos) => {
-      setRepoCount(repos.length);
-    }).catch(() => {});
+    api
+      .listRepositories()
+      .then((repos) => {
+        setRepoCount(repos.length);
+      })
+      .catch(() => {});
 
-    api.listAllScheduledItems().then((items) => {
-      setScheduledItems(items);
-    }).catch(() => {});
+    api
+      .listAllScheduledItems()
+      .then((items) => {
+        setScheduledItems(items);
+      })
+      .catch(() => {});
 
-    api.listActivityEvents(10).then((events) => {
-      setRecentEvents(events);
-    }).catch(() => {});
+    api
+      .listActivityEvents(10)
+      .then((events) => {
+        setRecentEvents(events);
+      })
+      .catch(() => {});
 
-    api.getAppPreferences().then((prefs) => {
-      setAutostart(prefs.autostart);
-      setStartMinimized(prefs.start_minimized);
-      setCloseToTray(prefs.close_to_tray);
-      setMinimizeToTray(prefs.minimize_to_tray);
-      setNotifyCommitSuccess(prefs.notify_commit);
-      setNotifyPushSuccess(prefs.notify_push);
-      setNotifyFailure(prefs.notify_failure);
-      setNotifyMissed(prefs.notify_missed);
-      setNotifyUpdate(prefs.notify_update);
-    }).catch(() => {});
+    api
+      .getAppPreferences()
+      .then((prefs) => {
+        setAutostart(prefs.autostart);
+        setStartMinimized(prefs.start_minimized);
+        setCloseToTray(prefs.close_to_tray);
+        setMinimizeToTray(prefs.minimize_to_tray);
+        setNotifyCommitSuccess(prefs.notify_commit);
+        setNotifyPushSuccess(prefs.notify_push);
+        setNotifyFailure(prefs.notify_failure);
+        setNotifyMissed(prefs.notify_missed);
+        setNotifyUpdate(prefs.notify_update);
+      })
+      .catch(() => {});
   }, []);
 
-  const loadGitCheck = () => {
+  const loadGitCheck = useCallback(() => {
     setCheckingGit(true);
-    const nowStr = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+    setGitCheckAttempted(true);
+    const nowStr = new Date().toLocaleTimeString([], {
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+    });
     setLastScanTime(nowStr);
-    api.gitCheck()
+    api
+      .gitCheck()
       .then(setGitCheck)
       .catch(() => setGitCheck(null))
       .finally(() => setCheckingGit(false));
-    api.listRepositories().then((r) => setRepoCount(r.length)).catch(() => {});
-  };
+    api
+      .listRepositories()
+      .then((r) => setRepoCount(r.length))
+      .catch(() => {});
+  }, []);
 
   useEffect(() => {
-    if (activeTab === "git" && !gitCheck && !checkingGit) {
+    if (activeTab === "git" && !gitCheck && !checkingGit && !gitCheckAttempted) {
       loadGitCheck();
     }
-  }, [activeTab, gitCheck, checkingGit]);
+  }, [activeTab, gitCheck, checkingGit, gitCheckAttempted, loadGitCheck]);
 
   useEffect(() => {
     if (activeTab !== "scheduler") return;
     const refreshSchedulerMetrics = () => {
-      api.getSchedulerPaused().then(setSchedulerPaused).catch(() => {});
-      api.listAllScheduledItems().then(setScheduledItems).catch(() => {});
-      api.listActivityEvents(10).then(setRecentEvents).catch(() => {});
+      api
+        .getSchedulerPaused()
+        .then(setSchedulerPaused)
+        .catch(() => {});
+      api
+        .listAllScheduledItems()
+        .then(setScheduledItems)
+        .catch(() => {});
+      api
+        .listActivityEvents(10)
+        .then(setRecentEvents)
+        .catch(() => {});
     };
     refreshSchedulerMetrics();
     const id = setInterval(refreshSchedulerMetrics, 3000);
@@ -222,9 +286,12 @@ export function SettingsView({
     setCheckingUpdate(true);
     setUpdateError(null);
     try {
-      const res = await fetch("https://api.github.com/repos/i-ayushsingh/gitoutbox/releases/latest", {
-        headers: { Accept: "application/vnd.github+json" },
-      });
+      const res = await fetch(
+        "https://api.github.com/repos/i-ayushsingh/gitoutbox/releases/latest",
+        {
+          headers: { Accept: "application/vnd.github+json" },
+        },
+      );
       if (!res.ok) {
         throw new Error(`HTTP ${res.status}`);
       }
@@ -263,7 +330,12 @@ export function SettingsView({
   const handleExportLogs = async () => {
     try {
       const events = await api.listActivityEvents(100);
-      const text = events.map(e => `[${new Date(e.ts * 1000).toISOString()}] [${e.level.toUpperCase()}] ${e.event_type}: ${e.message}`).join("\n");
+      const text = events
+        .map(
+          (e) =>
+            `[${new Date(e.ts * 1000).toISOString()}] [${e.level.toUpperCase()}] ${e.event_type}: ${e.message}`,
+        )
+        .join("\n");
       setExportedLogs(text || "No activity events recorded.");
       setLogsModalOpen(true);
     } catch (e) {
@@ -339,14 +411,19 @@ export function SettingsView({
 
   // Next scheduled item calculation
   const upcomingItem = scheduledItems
-    .filter(i => i.status === "Scheduled" && i.scheduled_time)
+    .filter((i) => i.status === "Scheduled" && i.scheduled_time)
     .sort((a, b) => (a.scheduled_time || 0) - (b.scheduled_time || 0))[0];
 
   const nextScheduledTimeStr = upcomingItem?.scheduled_time
-    ? new Date(upcomingItem.scheduled_time * 1000).toLocaleString([], { dateStyle: "short", timeStyle: "short" })
+    ? new Date(upcomingItem.scheduled_time * 1000).toLocaleString([], {
+        dateStyle: "short",
+        timeStyle: "short",
+      })
     : "None queued";
 
-  const executingItem = scheduledItems.find(i => ["Validating", "Staging", "Committing", "Pushing"].includes(i.status));
+  const executingItem = scheduledItems.find((i) =>
+    ["Validating", "Staging", "Committing", "Pushing"].includes(i.status),
+  );
   const lastEvent = recentEvents[0];
   const lastExecStr = lastEvent
     ? `${lastEvent.message} (${new Date(lastEvent.ts * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })})`
@@ -370,7 +447,9 @@ export function SettingsView({
                   : "text-[var(--color-muted)] hover:bg-[var(--color-surface-2)] hover:text-[var(--color-text)]"
               }`}
             >
-              <Icon className={`h-3.5 w-3.5 ${activeTab === id ? "text-[var(--color-accent)]" : ""}`} />
+              <Icon
+                className={`h-3.5 w-3.5 ${activeTab === id ? "text-[var(--color-accent)]" : ""}`}
+              />
               <span>{label}</span>
             </button>
           ))}
@@ -382,17 +461,17 @@ export function SettingsView({
         {/* General */}
         {activeTab === "general" && (
           <div className="max-w-xl animate-fadeIn">
-            <Header title="General Settings" desc="Configure desktop startup, system tray behavior, and window preferences." />
+            <Header
+              title="General Settings"
+              desc="Configure desktop startup, system tray behavior, and window preferences."
+            />
 
             <Section title="Startup & Window Behavior">
               <Row
                 title="Launch with Windows"
                 desc="Start GitOutbox automatically when Windows starts up"
               >
-                <Toggle
-                  checked={autostart}
-                  onChange={(v) => updateAppPreference("autostart", v)}
-                />
+                <Toggle checked={autostart} onChange={(v) => updateAppPreference("autostart", v)} />
               </Row>
               <Row
                 title="Start Minimized"
@@ -430,7 +509,8 @@ export function SettingsView({
                   desc="Revisit the welcome checklist, system checks, and guide"
                 >
                   <Button variant="default" onClick={onReplayOnboarding}>
-                    <Sparkles className="h-3.5 w-3.5 mr-1 text-[var(--color-accent)]" /> Replay Guide
+                    <Sparkles className="h-3.5 w-3.5 mr-1 text-[var(--color-accent)]" /> Replay
+                    Guide
                   </Button>
                 </Row>
               </Section>
@@ -441,48 +521,73 @@ export function SettingsView({
         {/* Git */}
         {activeTab === "git" && (
           <div className="max-w-xl animate-fadeIn">
-            <Header title="Git Management & Environment" desc="Status of local Git CLI binary, identity, and repository scanner." />
+            <Header
+              title="Git Management & Environment"
+              desc="Status of local Git CLI binary, identity, and repository scanner."
+            />
 
             <Section title="System Environment & Credentials">
               {checkingGit ? (
                 <div className="flex items-center gap-2 p-3 text-xs text-[var(--color-muted)]">
-                  <Loader2 className="h-4 w-4 animate-spin text-[var(--color-accent)]" /> Scanning Git environment...
+                  <Loader2 className="h-4 w-4 animate-spin text-[var(--color-accent)]" /> Scanning
+                  Git environment...
                 </div>
               ) : gitCheck ? (
                 <div className="divide-y divide-[var(--color-border)]">
                   <Row title="Git CLI Installed" desc="Local executable detection">
-                    <HealthDot status={gitCheck.installed ? "green" : "red"} label={gitCheck.installed ? "Installed" : "Not Found"} />
+                    <HealthDot
+                      status={gitCheck.installed ? "green" : "red"}
+                      label={gitCheck.installed ? "Installed" : "Not Found"}
+                    />
                   </Row>
                   <Row title="Git Executable Path" desc="Binary location on system PATH">
-                    <Mono className="text-xs text-[var(--color-text)] truncate max-w-[220px]">{gitCheck.git_path ?? "git"}</Mono>
+                    <Mono className="text-xs text-[var(--color-text)] truncate max-w-[220px]">
+                      {gitCheck.git_path ?? "git"}
+                    </Mono>
                   </Row>
                   <Row title="Git Version" desc="Installed version release string">
-                    <Mono className="text-xs text-[var(--color-text)]">{gitCheck.version ?? "Unknown"}</Mono>
+                    <Mono className="text-xs text-[var(--color-text)]">
+                      {gitCheck.version ?? "Unknown"}
+                    </Mono>
                   </Row>
                   <Row title="Authentication Status" desc="Git identity configuration state">
                     <HealthDot
                       status={gitCheck.user_name && gitCheck.user_email ? "green" : "yellow"}
-                      label={gitCheck.user_name && gitCheck.user_email ? "Configured" : "Identity Missing"}
+                      label={
+                        gitCheck.user_name && gitCheck.user_email
+                          ? "Configured"
+                          : "Identity Missing"
+                      }
                     />
                   </Row>
                   <Row title="Current User (user.name)" desc="Global commit author name">
-                    <Mono className="text-xs text-[var(--color-text)]">{gitCheck.user_name ?? "Not configured"}</Mono>
+                    <Mono className="text-xs text-[var(--color-text)]">
+                      {gitCheck.user_name ?? "Not configured"}
+                    </Mono>
                   </Row>
                   <Row title="Git Email (user.email)" desc="Global commit author email">
-                    <Mono className="text-xs text-[var(--color-text)]">{gitCheck.user_email ?? "Not configured"}</Mono>
+                    <Mono className="text-xs text-[var(--color-text)]">
+                      {gitCheck.user_email ?? "Not configured"}
+                    </Mono>
                   </Row>
                   <Row title="Default Branch" desc="Global init.defaultBranch setting">
-                    <Mono className="text-xs text-[var(--color-text)]">{gitCheck.default_branch ?? "main"}</Mono>
+                    <Mono className="text-xs text-[var(--color-text)]">
+                      {gitCheck.default_branch ?? "main"}
+                    </Mono>
                   </Row>
                 </div>
               ) : (
-                <div className="p-3 text-xs text-[var(--color-danger)]">Unable to inspect Git environment.</div>
+                <div className="p-3 text-xs text-[var(--color-danger)]">
+                  Unable to inspect Git environment.
+                </div>
               )}
             </Section>
 
             <Section title="Repository Scanner">
               <Row title="Scan Status" desc="Active tracked local repositories">
-                <span className="text-xs font-semibold text-[var(--color-text)]">{repoCount} {repoCount === 1 ? "repository" : "repositories"} tracked</span>
+                <span className="text-xs font-semibold text-[var(--color-text)]">
+                  {repoCount} {repoCount === 1 ? "repository" : "repositories"} tracked
+                </span>
               </Row>
               <Row title="Last Scan" desc="Timestamp of previous environment scan">
                 <span className="text-xs text-[var(--color-muted)]">{lastScanTime}</span>
@@ -491,7 +596,8 @@ export function SettingsView({
 
             <div className="mt-4 flex justify-end">
               <Button variant="primary" onClick={loadGitCheck} disabled={checkingGit}>
-                <RefreshCw className={`h-3.5 w-3.5 mr-1 ${checkingGit ? "animate-spin" : ""}`} /> Rescan Environment
+                <RefreshCw className={`h-3.5 w-3.5 mr-1 ${checkingGit ? "animate-spin" : ""}`} />{" "}
+                Rescan Environment
               </Button>
             </div>
           </div>
@@ -500,7 +606,10 @@ export function SettingsView({
         {/* Scheduler */}
         {activeTab === "scheduler" && (
           <div className="max-w-xl animate-fadeIn">
-            <Header title="Scheduler UX & Diagnostics" desc="Live background execution status, queue metrics, and retry policy." />
+            <Header
+              title="Scheduler UX & Diagnostics"
+              desc="Live background execution status, queue metrics, and retry policy."
+            />
 
             <Section title="Scheduler Status & Controls">
               <Row
@@ -514,7 +623,11 @@ export function SettingsView({
               </Row>
               <Row
                 title="Scheduler Power Toggle"
-                desc={schedulerPaused ? "Resume automated commit execution" : "Pause automated commit execution"}
+                desc={
+                  schedulerPaused
+                    ? "Resume automated commit execution"
+                    : "Pause automated commit execution"
+                }
               >
                 <Button
                   variant={schedulerPaused ? "primary" : "default"}
@@ -526,7 +639,8 @@ export function SettingsView({
                     </>
                   ) : (
                     <>
-                      <Pause className="h-3.5 w-3.5 mr-1 text-[var(--color-warn)]" /> Pause Scheduler
+                      <Pause className="h-3.5 w-3.5 mr-1 text-[var(--color-warn)]" /> Pause
+                      Scheduler
                     </>
                   )}
                 </Button>
@@ -535,7 +649,9 @@ export function SettingsView({
 
             <Section title="Live Execution Queue Metrics">
               <Row title="Pending Queue Count" desc="Scheduled commits waiting in queue">
-                <Mono className="text-xs font-bold text-[var(--color-accent)]">{scheduledItems.filter(i => i.status === "Scheduled").length} pending</Mono>
+                <Mono className="text-xs font-bold text-[var(--color-accent)]">
+                  {scheduledItems.filter((i) => i.status === "Scheduled").length} pending
+                </Mono>
               </Row>
               <Row title="Currently Executing Item" desc="Commit currently staging or executing">
                 <span className="text-xs font-medium text-[var(--color-text)] truncate max-w-[200px]">
@@ -543,7 +659,9 @@ export function SettingsView({
                 </span>
               </Row>
               <Row title="Last Execution" desc="Result of most recent commit operation">
-                <span className="text-xs text-[var(--color-muted)] truncate max-w-[220px]">{lastExecStr}</span>
+                <span className="text-xs text-[var(--color-muted)] truncate max-w-[220px]">
+                  {lastExecStr}
+                </span>
               </Row>
               <Row title="Next Scheduled Execution" desc="Upcoming commit execution time">
                 <Mono className="text-xs text-[var(--color-text)]">{nextScheduledTimeStr}</Mono>
@@ -564,7 +682,10 @@ export function SettingsView({
         {/* Execution */}
         {activeTab === "execution" && (
           <div className="max-w-xl animate-fadeIn">
-            <Header title="Execution Mode" desc="Controls how newly scheduled commits stage and push to upstream." />
+            <Header
+              title="Execution Mode"
+              desc="Controls how newly scheduled commits stage and push to upstream."
+            />
 
             <Section title="Git Delivery Target">
               <div className="divide-y divide-[var(--color-border)]">
@@ -574,7 +695,9 @@ export function SettingsView({
                     className="flex cursor-pointer items-center justify-between py-2.5 px-1 hover:bg-[var(--color-surface-2)] rounded px-2"
                   >
                     <div>
-                      <div className="text-xs font-semibold text-[var(--color-text)]">{mode.label}</div>
+                      <div className="text-xs font-semibold text-[var(--color-text)]">
+                        {mode.label}
+                      </div>
                       <div className="text-[11px] text-[var(--color-faint)]">{mode.desc}</div>
                     </div>
                     <input
@@ -596,7 +719,10 @@ export function SettingsView({
         {/* Notifications */}
         {activeTab === "notifications" && (
           <div className="max-w-xl animate-fadeIn">
-            <Header title="Desktop Notifications" desc="Enable or disable granular Windows toast notifications." />
+            <Header
+              title="Desktop Notifications"
+              desc="Enable or disable granular Windows toast notifications."
+            />
 
             <Section title="Notification Events">
               <Row
@@ -608,10 +734,7 @@ export function SettingsView({
                   onChange={(v) => updateAppPreference("notify_commit", v)}
                 />
               </Row>
-              <Row
-                title="Push Completed"
-                desc="Notify when commits are pushed to remote upstream"
-              >
+              <Row title="Push Completed" desc="Notify when commits are pushed to remote upstream">
                 <Toggle
                   checked={notifyPushSuccess}
                   onChange={(v) => updateAppPreference("notify_push", v)}
@@ -635,10 +758,7 @@ export function SettingsView({
                   onChange={(v) => updateAppPreference("notify_missed", v)}
                 />
               </Row>
-              <Row
-                title="Update Available"
-                desc="Notify when a new version of GitOutbox is ready"
-              >
+              <Row title="Update Available" desc="Notify when a new version of GitOutbox is ready">
                 <Toggle
                   checked={notifyUpdate}
                   onChange={(v) => updateAppPreference("notify_update", v)}
@@ -651,7 +771,10 @@ export function SettingsView({
         {/* Updates */}
         {activeTab === "updates" && (
           <div className="max-w-xl animate-fadeIn">
-            <Header title="Software Updates" desc="Check for application updates and view current build details." />
+            <Header
+              title="Software Updates"
+              desc="Check for application updates and view current build details."
+            />
 
             <Section title="Update Settings">
               <Row
@@ -660,7 +783,10 @@ export function SettingsView({
               >
                 <Toggle
                   checked={autoUpdateCheck}
-                  onChange={(v) => { setAutoUpdateCheck(v); saveSetting("gitoutbox.auto_update_check", v ? "1" : "0"); }}
+                  onChange={(v) => {
+                    setAutoUpdateCheck(v);
+                    saveSetting("gitoutbox.auto_update_check", v ? "1" : "0");
+                  }}
                 />
               </Row>
             </Section>
@@ -686,7 +812,10 @@ export function SettingsView({
                   </a>
                 )}
                 {updateStatus === "error" && (
-                  <StatusBadge ok={false} text={updateError ? `Check failed (${updateError})` : "Check failed"} />
+                  <StatusBadge
+                    ok={false}
+                    text={updateError ? `Check failed (${updateError})` : "Check failed"}
+                  />
                 )}
               </Row>
             </Section>
@@ -703,7 +832,10 @@ export function SettingsView({
         {/* Advanced */}
         {activeTab === "advanced" && (
           <div className="max-w-xl animate-fadeIn">
-            <Header title="Advanced & Diagnostics" desc="Diagnostic tools, log exporting, and database storage actions." />
+            <Header
+              title="Advanced & Diagnostics"
+              desc="Diagnostic tools, log exporting, and database storage actions."
+            />
 
             <Section title="Diagnostics & Maintenance">
               <Row title="Export Activity Logs" desc="View or export formatted activity events log">
@@ -711,24 +843,37 @@ export function SettingsView({
                   <Download className="h-3.5 w-3.5 mr-1" /> Export Logs
                 </Button>
               </Row>
-              <Row title="Open App Logs Folder" desc="Reveal application logs directory in Windows Explorer">
+              <Row
+                title="Open App Logs Folder"
+                desc="Reveal application logs directory in Windows Explorer"
+              >
                 <Button variant="default" onClick={handleOpenAppData}>
                   <FolderOpen className="h-3.5 w-3.5 mr-1" /> Open Logs Folder
                 </Button>
               </Row>
-              <Row title="Open Database Location" desc="Open %APPDATA%/app.gitoutbox.desktop in Explorer">
+              <Row
+                title="Open Database Location"
+                desc="Open %APPDATA%/app.gitoutbox.desktop in Explorer"
+              >
                 <Button variant="default" onClick={handleOpenAppData}>
-                  <Database className="h-3.5 w-3.5 mr-1 text-[var(--color-accent)]" /> Open Database Location
+                  <Database className="h-3.5 w-3.5 mr-1 text-[var(--color-accent)]" /> Open Database
+                  Location
                 </Button>
               </Row>
-              <Row title="Reset Onboarding Wizard" desc="Clear onboarding status and restart initial wizard">
+              <Row
+                title="Reset Onboarding Wizard"
+                desc="Clear onboarding status and restart initial wizard"
+              >
                 {onReplayOnboarding && (
                   <Button variant="default" onClick={onReplayOnboarding}>
                     <RotateCcw className="h-3.5 w-3.5 mr-1" /> Reset Onboarding
                   </Button>
                 )}
               </Row>
-              <Row title="Clear Local State Cache" desc="Reset transient UI cache and re-fetch metrics">
+              <Row
+                title="Clear Local State Cache"
+                desc="Reset transient UI cache and re-fetch metrics"
+              >
                 <Button variant="default" onClick={handleClearCache}>
                   <Trash2 className="h-3.5 w-3.5 mr-1 text-[var(--color-warn)]" /> Clear Cache
                 </Button>
@@ -743,7 +888,9 @@ export function SettingsView({
                     className="flex cursor-pointer items-center justify-between py-2.5 px-1 hover:bg-[var(--color-surface-2)] rounded px-2"
                   >
                     <div>
-                      <div className="text-xs font-semibold text-[var(--color-text)]">{policy.label}</div>
+                      <div className="text-xs font-semibold text-[var(--color-text)]">
+                        {policy.label}
+                      </div>
                       <div className="text-[11px] text-[var(--color-faint)]">{policy.desc}</div>
                     </div>
                     <input
@@ -765,24 +912,36 @@ export function SettingsView({
         {/* About */}
         {activeTab === "about" && (
           <div className="max-w-xl animate-fadeIn">
-            <Header title="About GitOutbox" desc="Local-first Git commit scheduling desktop application." />
+            <Header
+              title="About GitOutbox"
+              desc="Local-first Git commit scheduling desktop application."
+            />
 
             <div className="mb-6 rounded-[var(--radius-panel)] border border-[var(--color-border)] bg-[var(--color-surface)] p-5">
               <div className="flex items-center gap-3 mb-3">
                 <ShieldCheck className="h-6 w-6 text-[var(--color-accent)]" />
                 <div>
-                  <div className="text-sm font-bold text-[var(--color-text)]">GitOutbox Desktop</div>
-                  <div className="text-xs text-[var(--color-muted)]">Version 0.2.2 (Windows x64)</div>
+                  <div className="text-sm font-bold text-[var(--color-text)]">
+                    GitOutbox Desktop
+                  </div>
+                  <div className="text-xs text-[var(--color-muted)]">
+                    Version 0.2.2 (Windows x64)
+                  </div>
                 </div>
               </div>
               <p className="text-xs text-[var(--color-muted)] leading-relaxed">
-                Prepare work now. Ship it on your schedule.<br />
-                GitOutbox is a privacy-first utility operating entirely on your local machine with your existing Git CLI and credentials.
+                Prepare work now. Ship it on your schedule.
+                <br />
+                GitOutbox is a privacy-first utility operating entirely on your local machine with
+                your existing Git CLI and credentials.
               </p>
             </div>
 
             <Section title="Links & Guides">
-              <Row title="Windows SmartScreen Guide" desc="Instructions for unsigned binary prompts">
+              <Row
+                title="Windows SmartScreen Guide"
+                desc="Instructions for unsigned binary prompts"
+              >
                 <a
                   href="https://github.com/i-ayushsingh/gitoutbox/blob/main/docs/SMARTSCREEN_GUIDE.md"
                   target="_blank"
@@ -839,7 +998,10 @@ export function SettingsView({
 
       {/* Export Logs Modal */}
       {logsModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4" onClick={() => setLogsModalOpen(false)}>
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
+          onClick={() => setLogsModalOpen(false)}
+        >
           <div
             className="w-full max-w-lg rounded-[var(--radius-panel)] border border-[var(--color-border)] bg-[var(--color-surface)] p-5 shadow-2xl"
             onClick={(e) => e.stopPropagation()}
@@ -897,12 +1059,22 @@ function Section({ title, children }: { title: string; children: React.ReactNode
   );
 }
 
-function Row({ title, desc, children }: { title: string; desc?: string; children: React.ReactNode }) {
+function Row({
+  title,
+  desc,
+  children,
+}: {
+  title: string;
+  desc?: string;
+  children: React.ReactNode;
+}) {
   return (
     <div className="flex items-center justify-between py-2.5 first:pt-1 last:pb-1">
       <div className="pr-4 min-w-0 flex-1">
         <div className="text-xs font-semibold text-[var(--color-text)]">{title}</div>
-        {desc && <div className="text-[11px] text-[var(--color-muted)] mt-0.5 leading-snug">{desc}</div>}
+        {desc && (
+          <div className="text-[11px] text-[var(--color-muted)] mt-0.5 leading-snug">{desc}</div>
+        )}
       </div>
       <div className="shrink-0">{children}</div>
     </div>

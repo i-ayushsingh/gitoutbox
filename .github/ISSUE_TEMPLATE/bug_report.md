@@ -7,7 +7,7 @@ assignees: ''
 ---
 
 ### Environmental Details
-* **GitOutbox Version**: (e.g. v0.1.0)
+* **GitOutbox Version**: (e.g. v0.2.2)
 * **Windows Version**: (e.g. Windows 11 23H2)
 * **Git Version**: (run `git --version` in terminal, e.g. git 2.43.0)
 
@@ -26,7 +26,7 @@ A clear and concise description of what you expected to happen.
 A clear and concise description of what actually happened.
 
 ### Staging or Activity Logs
-Please copy and paste any relevant error logs or activity traces from the **Activity** tab in GitOutbox, or from `%APPDATA%\app.gitoutbox.desktop\logs`.
+Please copy and paste any relevant error logs or activity traces from the **Activity** tab in GitOutbox (or **Settings → Export Logs**).
 ```
 [Paste logs here]
 ```

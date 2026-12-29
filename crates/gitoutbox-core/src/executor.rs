@@ -17,6 +17,13 @@ pub fn validate_assigned_path(repo_root: &Path, path: &str) -> Result<PathBuf, S
     if path.is_empty() {
         return Err("Empty path".into());
     }
+    if path.contains('\0') {
+        return Err(format!("NUL byte in path rejected: {path}"));
+    }
+    // Reject backslashes in repo-relative Git paths (canonical separator is '/').
+    if path.contains('\\') {
+        return Err(format!("Backslash path separator rejected: {path}"));
+    }
     // Reject absolute paths.
     if Path::new(path).is_absolute() {
         return Err(format!("Absolute path rejected: {path}"));
@@ -33,10 +40,48 @@ pub fn validate_assigned_path(repo_root: &Path, path: &str) -> Result<PathBuf, S
     if path.starts_with("//") || path.starts_with("\\\\") {
         return Err(format!("UNC path rejected: {path}"));
     }
-    // Reject parent traversal at the lexical level.
-    for component in Path::new(path).components() {
-        if let std::path::Component::ParentDir = component {
+    // Reject parent traversal, .git metadata directory, and Windows-invalid components.
+    for (idx, part) in path.split('/').enumerate() {
+        if part == ".." {
             return Err(format!("Parent traversal rejected: {path}"));
+        }
+        if idx == 0 && part.eq_ignore_ascii_case(".git") {
+            return Err(format!("Git metadata path rejected: {path}"));
+        }
+        if cfg!(windows) && !part.is_empty() && part != "." {
+            if part.ends_with('.') || part.ends_with(' ') {
+                return Err(format!(
+                    "Trailing dot/space in Windows path rejected: {path}"
+                ));
+            }
+            let stem = part.split('.').next().unwrap_or(part).to_ascii_uppercase();
+            if matches!(
+                stem.as_str(),
+                "CON"
+                    | "PRN"
+                    | "AUX"
+                    | "NUL"
+                    | "COM1"
+                    | "COM2"
+                    | "COM3"
+                    | "COM4"
+                    | "COM5"
+                    | "COM6"
+                    | "COM7"
+                    | "COM8"
+                    | "COM9"
+                    | "LPT1"
+                    | "LPT2"
+                    | "LPT3"
+                    | "LPT4"
+                    | "LPT5"
+                    | "LPT6"
+                    | "LPT7"
+                    | "LPT8"
+                    | "LPT9"
+            ) {
+                return Err(format!("Windows reserved device name rejected: {path}"));
+            }
         }
     }
 
@@ -81,6 +126,24 @@ pub fn validate_all_paths(repo_root: &Path, paths: &[String]) -> Result<(), Stri
     Ok(())
 }
 
+/// Return all index paths represented by a set of assigned files.
+/// Renames include both the destination `path` and the `original_path`
+/// (when present and non-empty), sorted and deduplicated.
+pub fn expected_index_paths(files: &[crate::git::FileForFingerprint]) -> Vec<String> {
+    let mut paths = Vec::new();
+    for file in files {
+        paths.push(file.path.clone());
+        if file.change_type == "renamed" {
+            if let Some(orig) = file.original_path.as_deref().filter(|s| !s.is_empty()) {
+                paths.push(orig.to_string());
+            }
+        }
+    }
+    paths.sort();
+    paths.dedup();
+    paths
+}
+
 // ── Fingerprint ──────────────────────────────────────────────────────────
 
 /// Structured fingerprint for a queued file.
@@ -104,7 +167,10 @@ impl Fingerprint {
             Fingerprint::Modified { hash } => format!("v1:modified:{hash}"),
             Fingerprint::Untracked { hash } => format!("v1:untracked:{hash}"),
             Fingerprint::Deleted => "v1:deleted:".to_string(),
-            Fingerprint::Renamed { original_path, hash } => {
+            Fingerprint::Renamed {
+                original_path,
+                hash,
+            } => {
                 // Encode original_path with URL-encoding for safety.
                 let encoded = url_encode(original_path);
                 format!("v1:renamed:{encoded}:{hash}")
@@ -130,7 +196,10 @@ impl Fingerprint {
                 let encoded = parts.get(1)?;
                 let hash = parts.get(2)?;
                 let original_path = url_decode(encoded);
-                Some(Fingerprint::Renamed { original_path, hash: hash.to_string() })
+                Some(Fingerprint::Renamed {
+                    original_path,
+                    hash: hash.to_string(),
+                })
             }
             _ => None,
         }
@@ -154,10 +223,9 @@ fn url_decode(s: &str) -> String {
     let mut i = 0;
     while i < bytes.len() {
         if bytes[i] == b'%' && i + 2 < bytes.len() {
-            if let Ok(byte) = u8::from_str_radix(
-                std::str::from_utf8(&bytes[i + 1..i + 3]).unwrap_or(""),
-                16,
-            ) {
+            if let Ok(byte) =
+                u8::from_str_radix(std::str::from_utf8(&bytes[i + 1..i + 3]).unwrap_or(""), 16)
+            {
                 result.push(byte);
                 i += 3;
                 continue;
@@ -207,12 +275,19 @@ pub fn compute_fingerprint(
             }
         }
         "renamed" => {
-            if full_path.exists() {
+            let orig = original_path.as_deref().filter(|s| !s.is_empty())?;
+            // A rename is valid only when the destination exists and the original path
+            // has actually been removed from the working tree.
+            if full_path.exists() && !repo_root.join(orig).exists() {
                 let hash = git_hash_object(repo_root, path)?;
-                let orig = original_path.clone().unwrap_or_default();
-                Some(Fingerprint::Renamed { original_path: orig, hash })
-            } else {
+                Some(Fingerprint::Renamed {
+                    original_path: orig.to_string(),
+                    hash,
+                })
+            } else if !full_path.exists() {
                 Some(Fingerprint::Deleted)
+            } else {
+                None
             }
         }
         _ => {
@@ -226,11 +301,16 @@ pub fn compute_fingerprint(
     }
 }
 
-/// Use `git hash-object` for content hash.
+/// Use `git hash-object -- <path>` for content hash.
+/// `--` prevents filenames starting with `-` (e.g. `--stdin`) from being parsed as flags.
 fn git_hash_object(repo_root: &Path, path: &str) -> Option<String> {
-    let out = git::run_git_output(repo_root, &["hash-object", path]).ok()?;
+    let out = git::run_git_output(repo_root, &["hash-object", "--", path]).ok()?;
     let hash = out.trim();
-    if hash.is_empty() { None } else { Some(hash.to_string()) }
+    if hash.is_empty() {
+        None
+    } else {
+        Some(hash.to_string())
+    }
 }
 
 /// Compute fingerprints for all assigned files.
@@ -244,7 +324,10 @@ pub fn compute_fingerprints(
         .iter()
         .enumerate()
         .map(|(i, p)| {
-            let ct = change_types.get(i).map(|s| s.as_str()).unwrap_or("modified");
+            let ct = change_types
+                .get(i)
+                .map(|s| s.as_str())
+                .unwrap_or("modified");
             let op = original_paths.get(i).and_then(|o| o.clone());
             compute_fingerprint(repo_root, p, ct, &op)
         })
@@ -270,8 +353,12 @@ pub fn validate_fingerprints(
                 ));
             }
         };
-        let expected_fp = Fingerprint::from_stored(expected_stored)
-            .ok_or_else(|| format!("Invalid stored fingerprint for '{}': {}", file.path, expected_stored))?;
+        let expected_fp = Fingerprint::from_stored(expected_stored).ok_or_else(|| {
+            format!(
+                "Invalid stored fingerprint for '{}': {}",
+                file.path, expected_stored
+            )
+        })?;
         let current_fp = compute_fingerprint(
             repo_root,
             &file.path,
@@ -300,20 +387,41 @@ pub fn validate_fingerprints(
     Ok(())
 }
 
-/// Helper to get the Git index object hash for a given staged path.
+/// Helper to get the Git index stage-0 object hash for an exact literal path.
 fn get_staged_hash(repo_root: &Path, path: &str) -> Option<String> {
-    let out = git::run_git_output(repo_root, &["ls-files", "--stage", path]).ok()?;
-    let line = out.trim();
-    if line.is_empty() {
-        return None;
+    let out = git::run_git_checked(
+        repo_root,
+        &[
+            "--literal-pathspecs",
+            "ls-files",
+            "--stage",
+            "-z",
+            "--",
+            path,
+        ],
+    )
+    .ok()?;
+    let mut matched: Option<String> = None;
+    for entry in out.stdout.split(|&b| b == 0).filter(|e| !e.is_empty()) {
+        let entry_str = String::from_utf8_lossy(entry);
+        let Some((meta, entry_path)) = entry_str.split_once('\t') else {
+            continue;
+        };
+        if entry_path != path {
+            continue;
+        }
+        // Format: <mode> <hash> <stage>
+        let mut parts = meta.split_whitespace();
+        let _mode = parts.next()?;
+        let hash = parts.next()?;
+        let stage = parts.next()?;
+        // Fail closed on unmerged conflict stages (1, 2, 3) or duplicate entries.
+        if stage != "0" || matched.is_some() {
+            return None;
+        }
+        matched = Some(hash.to_string());
     }
-    // Format is: <mode> <hash> <stage>\t<path>
-    let parts: Vec<&str> = line.split_whitespace().collect();
-    if parts.len() >= 2 {
-        Some(parts[1].to_string())
-    } else {
-        None
-    }
+    matched
 }
 
 /// Verify that index (staged) file contents match expected fingerprints.
@@ -326,7 +434,12 @@ pub fn verify_staged_fingerprints(
     for (i, file) in files.iter().enumerate() {
         let expected_stored = match expected.get(i) {
             Some(Some(s)) => s.as_str(),
-            Some(None) | None => continue,
+            Some(None) | None => {
+                return Err(format!(
+                    "MISSING_EXPECTED_FINGERPRINT: No expected fingerprint for '{}' during post-stage verification",
+                    file.path
+                ));
+            }
         };
         let expected_fp = Fingerprint::from_stored(expected_stored)
             .ok_or_else(|| format!("Invalid stored fingerprint: {}", expected_stored))?;
@@ -343,21 +456,51 @@ pub fn verify_staged_fingerprints(
                 Fingerprint::Deleted
             }
             Fingerprint::Renamed { original_path, .. } => {
-                let hash = get_staged_hash(repo_root, &file.path)
-                    .ok_or_else(|| format!("Staged fingerprint mismatch: renamed file '{}' not found in staging area", file.path))?;
+                if original_path.is_empty() {
+                    return Err(format!(
+                        "Staged fingerprint mismatch: renamed file '{}' is missing original_path",
+                        file.path
+                    ));
+                }
+                if repo_root.join(original_path).exists() {
+                    return Err(format!(
+                        "Staged fingerprint mismatch: original path '{}' still exists on disk for rename to '{}'",
+                        original_path, file.path
+                    ));
+                }
+                if get_staged_hash(repo_root, original_path).is_some() {
+                    return Err(format!(
+                        "Staged fingerprint mismatch: original path '{}' is still present in index for rename to '{}'",
+                        original_path, file.path
+                    ));
+                }
+                let hash = get_staged_hash(repo_root, &file.path).ok_or_else(|| {
+                    format!(
+                        "Staged fingerprint mismatch: renamed file '{}' not found in staging area",
+                        file.path
+                    )
+                })?;
                 Fingerprint::Renamed {
                     original_path: original_path.clone(),
                     hash,
                 }
             }
             Fingerprint::Modified { .. } => {
-                let hash = get_staged_hash(repo_root, &file.path)
-                    .ok_or_else(|| format!("Staged fingerprint mismatch: file '{}' not found in staging area", file.path))?;
+                let hash = get_staged_hash(repo_root, &file.path).ok_or_else(|| {
+                    format!(
+                        "Staged fingerprint mismatch: file '{}' not found in staging area",
+                        file.path
+                    )
+                })?;
                 Fingerprint::Modified { hash }
             }
             Fingerprint::Untracked { .. } => {
-                let hash = get_staged_hash(repo_root, &file.path)
-                    .ok_or_else(|| format!("Staged fingerprint mismatch: file '{}' not found in staging area", file.path))?;
+                let hash = get_staged_hash(repo_root, &file.path).ok_or_else(|| {
+                    format!(
+                        "Staged fingerprint mismatch: file '{}' not found in staging area",
+                        file.path
+                    )
+                })?;
                 Fingerprint::Untracked { hash }
             }
         };
@@ -374,32 +517,36 @@ pub fn verify_staged_fingerprints(
     Ok(())
 }
 
-/// Reset (unstage) a list of paths using `git reset HEAD -- <paths>`.
+/// Unstage a list of explicit paths using `git --literal-pathspecs reset HEAD -- <paths>`
+/// (or `git --literal-pathspecs rm --cached -- <paths>` on an unborn branch).
+/// Routes through `git::run_git_checked` so errors and sanitization are never bypassed.
 pub fn unstage_paths(repo_root: &Path, paths: &[String]) -> Result<(), String> {
     if paths.is_empty() {
         return Ok(());
     }
-    let mut args: Vec<&str> = vec!["reset", "HEAD", "--"];
+    let has_head = get_head_hash(repo_root).is_ok();
+    let mut args: Vec<&str> = if has_head {
+        vec!["--literal-pathspecs", "reset", "HEAD", "--"]
+    } else {
+        vec!["--literal-pathspecs", "rm", "--cached", "--"]
+    };
     for p in paths {
         args.push(p.as_str());
     }
-    // We swallow potential error codes if git reset fails during error recovery,
-    // but try to report it.
-    let mut cmd = std::process::Command::new("git");
-    #[cfg(target_os = "windows")]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
-    }
-    cmd.current_dir(repo_root).args(&args).output().map_err(|e| format!("Failed to run git reset: {e}"))?;
+    git::run_git_checked(repo_root, &args).map_err(|e| format!("Failed to unstage paths: {e}"))?;
     Ok(())
 }
 
 // ── Pre-staged path detection ────────────────────────────────────────────
 
 /// Get currently staged paths from the Git index.
+/// Uses `--no-renames` so a staged rename reliably reports both the deleted
+/// original path and the added destination path regardless of `diff.renames`.
 pub fn get_staged_paths(repo_root: &Path) -> Result<Vec<String>, GitError> {
-    let out = git::run_git_checked(repo_root, &["diff", "--cached", "--name-only", "-z"])?;
+    let out = git::run_git_checked(
+        repo_root,
+        &["diff", "--cached", "--no-renames", "--name-only", "-z"],
+    )?;
     let stdout = String::from_utf8_lossy(&out.stdout);
     let paths: Vec<String> = stdout
         .split('\0')
@@ -432,9 +579,10 @@ pub fn check_pre_staged(repo_root: &Path, assigned_paths: &[String]) -> Result<(
 /// Fail-closed variant used by production orchestration. An inability to read
 /// the index is itself a safety failure and must never be treated as clean.
 pub fn check_pre_staged_strict(repo_root: &Path, assigned_paths: &[String]) -> Result<(), String> {
-    let staged = get_staged_paths(repo_root)
-        .map_err(|e| format!("Cannot inspect pre-staged paths: {e}"))?;
-    let assigned_set: std::collections::HashSet<&str> = assigned_paths.iter().map(String::as_str).collect();
+    let staged =
+        get_staged_paths(repo_root).map_err(|e| format!("Cannot inspect pre-staged paths: {e}"))?;
+    let assigned_set: std::collections::HashSet<&str> =
+        assigned_paths.iter().map(String::as_str).collect();
     let unexpected: Vec<String> = staged
         .into_iter()
         .filter(|path| !assigned_set.contains(path.as_str()))
@@ -442,34 +590,33 @@ pub fn check_pre_staged_strict(repo_root: &Path, assigned_paths: &[String]) -> R
     if unexpected.is_empty() {
         Ok(())
     } else {
-        Err(format!("Unexpected pre-staged paths: {}", unexpected.join(", ")))
+        Err(format!(
+            "Unexpected pre-staged paths: {}",
+            unexpected.join(", ")
+        ))
     }
 }
 
 // ── Staging ──────────────────────────────────────────────────────────────
 
-/// Stage ONLY the assigned paths. Uses `git add -- <paths>`.
-/// Never uses `git add .` or `git add -A`.
+/// Stage ONLY the assigned paths. Uses `git --literal-pathspecs add -- <paths>`.
+/// Never uses `git add .` or `git add -A`, and never expands glob/pathspec magic.
 pub fn stage_assigned_paths(repo_root: &Path, paths: &[String]) -> Result<(), String> {
     if paths.is_empty() {
         return Err("No paths to stage".into());
     }
-    let mut args: Vec<&str> = vec!["add", "--"];
+    let mut args: Vec<&str> = vec!["--literal-pathspecs", "add", "--"];
     for p in paths {
         args.push(p.as_str());
     }
-    git::run_git_checked(repo_root, &args)
-        .map_err(|e| format!("Failed to stage paths: {e}"))?;
+    git::run_git_checked(repo_root, &args).map_err(|e| format!("Failed to stage paths: {e}"))?;
     Ok(())
 }
 
 /// Verify that staged paths exactly match expected assigned paths.
-pub fn verify_staged_paths(
-    repo_root: &Path,
-    expected_paths: &[String],
-) -> Result<(), String> {
-    let staged = get_staged_paths(repo_root)
-        .map_err(|e| format!("Cannot read staged paths: {e}"))?;
+pub fn verify_staged_paths(repo_root: &Path, expected_paths: &[String]) -> Result<(), String> {
+    let staged =
+        get_staged_paths(repo_root).map_err(|e| format!("Cannot read staged paths: {e}"))?;
     let expected_set: std::collections::HashSet<&String> = expected_paths.iter().collect();
     let staged_set: std::collections::HashSet<&String> = staged.iter().collect();
 
@@ -493,6 +640,9 @@ pub fn verify_staged_paths(
 
 /// Create a Git commit with the given message. Returns the commit hash via rev-parse HEAD.
 pub fn create_commit(repo_root: &Path, message: &str) -> Result<String, String> {
+    if message.trim().is_empty() {
+        return Err("Commit message is empty".into());
+    }
     git::run_git_checked(repo_root, &["commit", "-m", message])
         .map_err(|e| format!("Commit failed: {e}"))?;
     // Use rev-parse HEAD for reliable hash capture.
@@ -516,7 +666,7 @@ pub fn push_current_branch(repo_root: &Path) -> Result<String, String> {
                     Configure upstream with: git push -u origin <branch>"
             .to_string());
     }
-    let out = git::run_git_checked(repo_root, &["push"])
+    let out = git::run_git_network_checked(repo_root, &["push"])
         .map_err(|e| format!("Push failed: {e}"))?;
     Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
@@ -558,14 +708,27 @@ pub fn get_head_message_full(repo_root: &Path) -> Result<String, GitError> {
     Ok(String::from_utf8_lossy(&out.stdout).trim_end().to_string())
 }
 
-/// Return the paths represented by HEAD's diff against its first parent.
+/// Return the paths represented by HEAD's diff against its first parent (including root commits).
 /// Renames contribute both the original and destination path.
 pub fn get_head_commit_paths(repo_root: &Path) -> Result<Vec<String>, GitError> {
     let out = git::run_git_checked(
         repo_root,
-        &["diff-tree", "--no-commit-id", "--name-status", "-r", "-M", "-z", "HEAD"],
+        &[
+            "diff-tree",
+            "--root",
+            "--no-commit-id",
+            "--name-status",
+            "-r",
+            "-M",
+            "-z",
+            "HEAD",
+        ],
     )?;
-    let fields: Vec<&[u8]> = out.stdout.split(|b| *b == 0).filter(|f| !f.is_empty()).collect();
+    let fields: Vec<&[u8]> = out
+        .stdout
+        .split(|b| *b == 0)
+        .filter(|f| !f.is_empty())
+        .collect();
     let mut paths = Vec::new();
     let mut i = 0;
     while i < fields.len() {
@@ -626,7 +789,12 @@ mod tests {
             .args(args)
             .output()
             .expect("git available");
-        assert!(s.status.success(), "git {:?}: {}", args, String::from_utf8_lossy(&s.stderr));
+        assert!(
+            s.status.success(),
+            "git {:?}: {}",
+            args,
+            String::from_utf8_lossy(&s.stderr)
+        );
     }
 
     fn commit_all(dir: &Path, msg: &str) {
@@ -715,7 +883,9 @@ mod tests {
 
     #[test]
     fn fingerprint_structured_format() {
-        let fp = Fingerprint::Modified { hash: "abc123".to_string() };
+        let fp = Fingerprint::Modified {
+            hash: "abc123".to_string(),
+        };
         assert_eq!(fp.to_stored(), "v1:modified:abc123");
         let back = Fingerprint::from_stored("v1:modified:abc123").unwrap();
         assert_eq!(fp, back);
@@ -723,7 +893,9 @@ mod tests {
 
     #[test]
     fn fingerprint_untracked_format() {
-        let fp = Fingerprint::Untracked { hash: "def456".to_string() };
+        let fp = Fingerprint::Untracked {
+            hash: "def456".to_string(),
+        };
         assert_eq!(fp.to_stored(), "v1:untracked:def456");
         assert_eq!(Fingerprint::from_stored(&fp.to_stored()).unwrap(), fp);
     }
@@ -761,7 +933,8 @@ mod tests {
                 original_path: None,
             }],
             &[Some(fp.to_stored())]
-        ).is_ok());
+        )
+        .is_ok());
     }
 
     #[test]
@@ -780,7 +953,8 @@ mod tests {
                 original_path: None,
             }],
             &[Some(fp.to_stored())]
-        ).is_err());
+        )
+        .is_err());
     }
 
     #[test]
@@ -796,7 +970,8 @@ mod tests {
                 original_path: None,
             }],
             &[Some(fp.to_stored())]
-        ).is_ok());
+        )
+        .is_ok());
     }
 
     #[test]
@@ -813,7 +988,8 @@ mod tests {
                 original_path: None,
             }],
             &[Some(fp.to_stored())]
-        ).is_err());
+        )
+        .is_err());
     }
 
     #[test]
@@ -831,7 +1007,8 @@ mod tests {
                 original_path: None,
             }],
             &[Some(fp.to_stored())]
-        ).is_ok());
+        )
+        .is_ok());
     }
 
     #[test]
@@ -851,7 +1028,8 @@ mod tests {
                 original_path: None,
             }],
             &[Some(fp.to_stored())]
-        ).is_err());
+        )
+        .is_err());
     }
 
     #[test]
@@ -868,7 +1046,8 @@ mod tests {
                 original_path: None,
             }],
             &[None]
-        ).is_err());
+        )
+        .is_err());
         let err = validate_fingerprints(
             &repo,
             &[crate::git::FileForFingerprint {
@@ -876,14 +1055,17 @@ mod tests {
                 change_type: "modified".into(),
                 original_path: None,
             }],
-            &[None]
-        ).unwrap_err();
+            &[None],
+        )
+        .unwrap_err();
         assert!(err.contains("MISSING_EXPECTED_FINGERPRINT"));
     }
 
     #[test]
     fn fingerprint_persists_across_reopen() {
-        let fp = Fingerprint::Modified { hash: "abc123def456".to_string() };
+        let fp = Fingerprint::Modified {
+            hash: "abc123def456".to_string(),
+        };
         let stored = fp.to_stored();
         // Simulate DB reopen by deserializing.
         let restored = Fingerprint::from_stored(&stored).unwrap();
@@ -1035,7 +1217,10 @@ mod tests {
         let bare = std::env::temp_dir().join(format!(
             "gitoutbox-push-ok-{}-{}",
             std::process::id(),
-            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
         ));
         std::fs::create_dir_all(&bare).unwrap();
         git_cmd(&bare, &["init", "--bare", "-b", "main"]);
@@ -1144,7 +1329,8 @@ mod tests {
                 original_path: None,
             }],
             &[Some(fp.to_stored())]
-        ).is_ok());
+        )
+        .is_ok());
     }
 
     #[test]
@@ -1163,7 +1349,8 @@ mod tests {
                 original_path: None,
             }],
             &[Some(fp.to_stored())]
-        ).is_ok());
+        )
+        .is_ok());
     }
 
     #[test]
@@ -1182,7 +1369,8 @@ mod tests {
                 original_path: None,
             }],
             &[Some(fp.to_stored())]
-        ).is_ok());
+        )
+        .is_ok());
     }
 
     #[test]
@@ -1201,6 +1389,100 @@ mod tests {
                 original_path: Some("a.rs".into()),
             }],
             &[Some(fp.to_stored())]
-        ).is_ok());
+        )
+        .is_ok());
+    }
+
+    #[test]
+    fn expected_index_paths_includes_rename_original() {
+        let paths = expected_index_paths(&[
+            crate::git::FileForFingerprint {
+                path: "new/name.rs".into(),
+                change_type: "renamed".into(),
+                original_path: Some("old/name.rs".into()),
+            },
+            crate::git::FileForFingerprint {
+                path: "other.rs".into(),
+                change_type: "modified".into(),
+                original_path: None,
+            },
+        ]);
+        assert_eq!(paths, vec!["new/name.rs", "old/name.rs", "other.rs"]);
+    }
+
+    #[test]
+    fn reject_special_and_git_metadata_paths() {
+        let repo = temp_repo("reject-special-paths");
+        assert!(validate_assigned_path(&repo, ".git/config").is_err());
+        assert!(validate_assigned_path(&repo, ".GIT/HEAD").is_err());
+        assert!(validate_assigned_path(&repo, "dir\\file.txt").is_err());
+        assert!(validate_assigned_path(&repo, "bad\0name.txt").is_err());
+        #[cfg(windows)]
+        {
+            assert!(validate_assigned_path(&repo, "CON").is_err());
+            assert!(validate_assigned_path(&repo, "dir/aux.txt").is_err());
+            assert!(validate_assigned_path(&repo, "dir/trailing.").is_err());
+        }
+    }
+
+    #[test]
+    fn literal_pathspecs_do_not_expand_brackets_or_hyphens() {
+        let repo = temp_repo("literal-pathspecs");
+        std::fs::write(repo.join("-dash.txt"), "dash\n").unwrap();
+        std::fs::write(repo.join("file1.txt"), "one\n").unwrap();
+        std::fs::write(repo.join("file[1].txt"), "bracket\n").unwrap();
+
+        let fp_dash = compute_fingerprint(&repo, "-dash.txt", "untracked", &None).unwrap();
+        let fp_bracket = compute_fingerprint(&repo, "file[1].txt", "untracked", &None).unwrap();
+        stage_assigned_paths(&repo, &["-dash.txt".into(), "file[1].txt".into()]).unwrap();
+        verify_staged_paths(&repo, &["-dash.txt".into(), "file[1].txt".into()]).unwrap();
+        verify_staged_fingerprints(
+            &repo,
+            &[
+                crate::git::FileForFingerprint {
+                    path: "-dash.txt".into(),
+                    change_type: "untracked".into(),
+                    original_path: None,
+                },
+                crate::git::FileForFingerprint {
+                    path: "file[1].txt".into(),
+                    change_type: "untracked".into(),
+                    original_path: None,
+                },
+            ],
+            &[Some(fp_dash.to_stored()), Some(fp_bracket.to_stored())],
+        )
+        .unwrap();
+        // file1.txt must remain completely unstaged.
+        let staged = get_staged_paths(&repo).unwrap();
+        assert!(!staged.contains(&"file1.txt".to_string()));
+    }
+
+    #[test]
+    fn verify_staged_fingerprints_fails_closed_on_missing_expected() {
+        let repo = temp_repo("verify-missing-fp");
+        std::fs::write(repo.join("a.rs"), "fn a(){}\n").unwrap();
+        stage_assigned_paths(&repo, &["a.rs".into()]).unwrap();
+        let err = verify_staged_fingerprints(
+            &repo,
+            &[crate::git::FileForFingerprint {
+                path: "a.rs".into(),
+                change_type: "untracked".into(),
+                original_path: None,
+            }],
+            &[None],
+        )
+        .unwrap_err();
+        assert!(err.contains("MISSING_EXPECTED_FINGERPRINT"));
+    }
+
+    #[test]
+    fn verify_staged_fingerprints_rejects_rename_with_existing_original() {
+        let repo = temp_repo("verify-rename-orig-exists");
+        std::fs::write(repo.join("a.rs"), "fn a(){}\n").unwrap();
+        commit_all(&repo, "init");
+        std::fs::write(repo.join("b.rs"), "fn a(){}\n").unwrap();
+        // Original still exists on disk → compute_fingerprint returns None.
+        assert!(compute_fingerprint(&repo, "b.rs", "renamed", &Some("a.rs".into())).is_none());
     }
 }

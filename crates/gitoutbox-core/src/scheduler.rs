@@ -129,7 +129,10 @@ impl SeededRng {
 
     fn next_u64(&mut self) -> u64 {
         // LCG parameters from Numerical Recipes
-        self.state = self.state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        self.state = self
+            .state
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
         self.state
     }
 
@@ -175,7 +178,9 @@ fn schedule_exact(input: &ScheduleInput) -> Result<ScheduleOutput, ScheduleError
     // Validate chronological order and no duplicates.
     for i in 1..assignments.len() {
         if assignments[i].scheduled_time <= assignments[i - 1].scheduled_time {
-            return Err(ScheduleError::DuplicateTimestamp(assignments[i].scheduled_time));
+            return Err(ScheduleError::DuplicateTimestamp(
+                assignments[i].scheduled_time,
+            ));
         }
     }
 
@@ -520,7 +525,10 @@ mod tests {
         };
         assert_eq!(
             generate_schedule(&input).unwrap_err(),
-            ScheduleError::ExactTimeCountMismatch { expected: 3, got: 2 }
+            ScheduleError::ExactTimeCountMismatch {
+                expected: 3,
+                got: 2
+            }
         );
     }
 
@@ -787,7 +795,10 @@ mod tests {
             min_gap_seconds: 0,
             seed: None,
         };
-        assert_eq!(generate_schedule(&input).unwrap_err(), ScheduleError::EmptyInput);
+        assert_eq!(
+            generate_schedule(&input).unwrap_err(),
+            ScheduleError::EmptyInput
+        );
     }
 
     #[test]

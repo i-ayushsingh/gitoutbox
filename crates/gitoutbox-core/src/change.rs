@@ -80,7 +80,9 @@ pub fn parse_status(raw: &[u8]) -> Vec<Change> {
             }
             b'2' => {
                 // Rename/copy: the original path is the NEXT NUL-separated field.
-                let orig = fields.next().map(|f| String::from_utf8_lossy(f).into_owned());
+                let orig = fields
+                    .next()
+                    .map(|f| String::from_utf8_lossy(f).into_owned());
                 if let Some(c) = parse_rename(&s, orig) {
                     out.push(c);
                 }
@@ -113,7 +115,7 @@ fn parse_rename(s: &str, orig: Option<String>) -> Option<Change> {
     parts.next()?; // "2"
     let xy = parts.next()?;
     let path = parts.nth(7)?; // skip sub,mH,mI,mW,hH,hI,<Xscore> -> 7 fields, then path
-    let staged = xy.as_bytes().first().map_or(false, |&b| b != b'.');
+    let staged = xy.as_bytes().first().is_some_and(|&b| b != b'.');
     Some(Change {
         path: path.to_string(),
         original_path: orig,

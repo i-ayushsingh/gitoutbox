@@ -15,7 +15,7 @@ const mockDrafts = [
     status: "Draft",
     scheduled_time: null,
     commit_hash: null,
-    files: []
+    files: [],
   },
   {
     id: 2,
@@ -27,8 +27,8 @@ const mockDrafts = [
     status: "Draft",
     scheduled_time: null,
     commit_hash: null,
-    files: []
-  }
+    files: [],
+  },
 ];
 
 const mockOnClose = () => {};
@@ -44,7 +44,7 @@ try {
       drafts: mockDrafts,
       onClose: mockOnClose,
       onConfirm: mockOnConfirm,
-    })
+    }),
   );
   assert.equal(html1, "");
   console.log("- Mount with open=false: OK");
@@ -61,7 +61,7 @@ try {
       drafts: mockDrafts,
       onClose: mockOnClose,
       onConfirm: mockOnConfirm,
-    })
+    }),
   );
   assert.ok(html2.includes("Schedule 2 drafts"));
   assert.ok(html2.includes("Mode"));
@@ -80,7 +80,7 @@ try {
         drafts: mockDrafts,
         onClose: mockOnClose,
         onConfirm: mockOnConfirm,
-      })
+      }),
     );
   }
   console.log("- Repeated open/close hook-order stability: OK");
@@ -91,16 +91,14 @@ try {
 
 // Render 4: preloads existing scheduled_time
 try {
-  const rescheduledDraft = [
-    { ...mockDrafts[0], scheduled_time: 1784000000, status: "Scheduled" }
-  ];
+  const rescheduledDraft = [{ ...mockDrafts[0], scheduled_time: 1784000000, status: "Scheduled" }];
   const html4 = renderToString(
     React.createElement(ScheduleComposer, {
       open: true,
       drafts: rescheduledDraft,
       onClose: mockOnClose,
       onConfirm: mockOnConfirm,
-    })
+    }),
   );
   assert.ok(html4.includes("Exact time"));
   console.log("- Preloads existing schedule on reschedule: OK");

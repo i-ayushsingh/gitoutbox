@@ -12,18 +12,10 @@ import {
   Check,
   Lock,
 } from "lucide-react";
-import {
-  type Change,
-  type ChangeType,
-  type RepoStatus,
-  type AssignedFile,
-} from "../lib/ipc";
+import type { Change, ChangeType, RepoStatus, AssignedFile } from "../lib/ipc";
 import { EmptyState, Mono } from "./ui";
 
-const TYPE_META: Record<
-  ChangeType,
-  { icon: typeof FilePlus2; label: string; color: string }
-> = {
+const TYPE_META: Record<ChangeType, { icon: typeof FilePlus2; label: string; color: string }> = {
   untracked: { icon: FilePlus2, label: "Untracked", color: "var(--color-ok)" },
   modified: { icon: FilePen, label: "Modified", color: "var(--color-accent)" },
   deleted: { icon: FileMinus2, label: "Deleted", color: "var(--color-danger)" },
@@ -64,19 +56,18 @@ export function ChangesView({
     return changes.filter(
       (c) =>
         (filter === "all" || c.change_type === filter) &&
-        (q === "" || c.path.toLowerCase().includes(q))
+        (q === "" || c.path.toLowerCase().includes(q)),
     );
   }, [status, query, filter]);
 
   // Select visible only includes non-assigned files.
   const selectableVisible = useMemo(
     () => visible.filter((c) => !assignedFiles.has(c.path)),
-    [visible, assignedFiles]
+    [visible, assignedFiles],
   );
 
   const allVisibleSelected =
-    selectableVisible.length > 0 &&
-    selectableVisible.every((c) => selected.has(c.path));
+    selectableVisible.length > 0 && selectableVisible.every((c) => selected.has(c.path));
 
   const handleToggleAllVisible = () => {
     onToggleAllVisible(selectableVisible.map((c) => c.path));
@@ -113,9 +104,8 @@ export function ChangesView({
 
       {status?.operation_in_progress && (
         <div className="flex items-center gap-2 border-b border-[var(--color-border)] bg-[color-mix(in_srgb,var(--color-warn)_10%,transparent)] px-4 py-2 text-xs text-[var(--color-warn)]">
-          <AlertTriangle className="h-4 w-4" />
-          A {status.operation_in_progress} is in progress. GitOutbox pauses scheduling
-          until it is resolved and will not touch this repository.
+          <AlertTriangle className="h-4 w-4" />A {status.operation_in_progress} is in progress.
+          GitOutbox pauses scheduling until it is resolved and will not touch this repository.
         </div>
       )}
 
@@ -131,6 +121,9 @@ export function ChangesView({
         >
           {allVisibleSelected ? "Clear visible" : "Select visible"}
         </button>
+        <FilterTab active={filter === "all"} onClick={() => setFilter("all")}>
+          All
+        </FilterTab>
         {(Object.keys(TYPE_META) as ChangeType[]).map((t) => (
           <FilterTab key={t} active={filter === t} onClick={() => setFilter(t)}>
             {TYPE_META[t].label}
@@ -156,11 +149,7 @@ export function ChangesView({
           </div>
         )}
         {error && (
-          <EmptyState
-            icon={AlertTriangle}
-            title="Could not inspect repository"
-            hint={error}
-          />
+          <EmptyState icon={AlertTriangle} title="Could not inspect repository" hint={error} />
         )}
         {!loading && !error && visible.length === 0 && (
           <EmptyState
@@ -229,8 +218,8 @@ function ChangeRow({
           isAssigned
             ? "border-[var(--color-faint)] bg-[var(--color-surface-2)]"
             : selected
-            ? "border-[var(--color-accent)] bg-[var(--color-accent)] text-[var(--color-accent-fg)]"
-            : "border-[var(--color-border-strong)]"
+              ? "border-[var(--color-accent)] bg-[var(--color-accent)] text-[var(--color-accent-fg)]"
+              : "border-[var(--color-border-strong)]"
         }`}
       >
         {isAssigned ? (
@@ -241,9 +230,7 @@ function ChangeRow({
       </span>
       <Icon className="h-4 w-4 shrink-0" strokeWidth={1.75} style={{ color: meta.color }} />
       <span className="min-w-0 flex-1 truncate font-[family-name:var(--font-mono)] text-xs">
-        {change.directory && (
-          <span className="text-[var(--color-faint)]">{change.directory}/</span>
-        )}
+        {change.directory && <span className="text-[var(--color-faint)]">{change.directory}/</span>}
         <span className="text-[var(--color-text)]">{change.filename}</span>
         {change.original_path && (
           <span className="text-[var(--color-faint)]"> ← {change.original_path}</span>

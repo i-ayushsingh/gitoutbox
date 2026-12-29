@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { X } from "lucide-react";
-import { type Template } from "../lib/ipc";
+import type { Template } from "../lib/ipc";
 import { expandTemplateSingle } from "../lib/templates";
 import { Button } from "./ui";
 
@@ -46,9 +46,7 @@ export function TemplateEditorDialog({
   if (!open) return null;
 
   const isEdit = existing != null;
-  const preview = template
-    ? expandTemplateSingle(template, SYNTHETIC_PATH, SYNTHETIC_CTX)
-    : "";
+  const preview = template ? expandTemplateSingle(template, SYNTHETIC_PATH, SYNTHETIC_CTX) : "";
 
   const insertVariable = (token: string) => {
     const ta = textareaRef.current;
@@ -84,15 +82,16 @@ export function TemplateEditorDialog({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" onClick={onClose}>
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4"
+      onClick={onClose}
+    >
       <div
         className="w-full max-w-lg max-h-[85vh] flex flex-col rounded-[var(--radius-dialog)] border border-[var(--color-border)] bg-[var(--color-surface)] shadow-xl"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex shrink-0 items-center justify-between border-b border-[var(--color-border)] px-4 py-3">
-          <span className="text-sm font-medium">
-            {isEdit ? "Edit template" : "New template"}
-          </span>
+          <span className="text-sm font-medium">{isEdit ? "Edit template" : "New template"}</span>
           <button
             onClick={onClose}
             className="rounded p-1 text-[var(--color-muted)] hover:bg-[var(--color-surface-2)] hover:text-[var(--color-text)]"

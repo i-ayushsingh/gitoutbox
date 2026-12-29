@@ -43,23 +43,38 @@ fn file_parts(path: &str) -> (String, String, String, String) {
 /// `{filename}` `{stem}` `{extension}` `{directory}` `{path}` are taken from
 /// the first file; `{file_count}` from the group size; `{repo}`/`{branch}`
 /// from context.
-pub fn expand_template(
-    template: &str,
-    files: &[TemplateFile],
-    repo: &str,
-    branch: &str,
-) -> String {
+pub fn expand_template(template: &str, files: &[TemplateFile], repo: &str, branch: &str) -> String {
     let is_multi = files.len() > 1;
     let first = files.first().map(|f| f.path.clone()).unwrap_or_default();
     let (filename, stem, extension, directory) = file_parts(&first);
     let count = files.len();
     let count_str = count.to_string();
 
-    let final_filename = if is_multi { "[multiple files]".to_string() } else { filename };
-    let final_stem = if is_multi { "[multiple stems]".to_string() } else { stem };
-    let final_extension = if is_multi { "[multiple extensions]".to_string() } else { extension };
-    let final_directory = if is_multi { "[multiple directories]".to_string() } else { directory };
-    let final_path = if is_multi { "[multiple paths]".to_string() } else { first };
+    let final_filename = if is_multi {
+        "[multiple files]".to_string()
+    } else {
+        filename
+    };
+    let final_stem = if is_multi {
+        "[multiple stems]".to_string()
+    } else {
+        stem
+    };
+    let final_extension = if is_multi {
+        "[multiple extensions]".to_string()
+    } else {
+        extension
+    };
+    let final_directory = if is_multi {
+        "[multiple directories]".to_string()
+    } else {
+        directory
+    };
+    let final_path = if is_multi {
+        "[multiple paths]".to_string()
+    } else {
+        first
+    };
 
     template
         .replace("{filename}", &final_filename)
@@ -73,13 +88,10 @@ pub fn expand_template(
 }
 
 /// Expand a template for a single file (used in batch one-draft-per-file).
-pub fn expand_template_single(
-    template: &str,
-    file_path: &str,
-    repo: &str,
-    branch: &str,
-) -> String {
-    let files = vec![TemplateFile { path: file_path.to_string() }];
+pub fn expand_template_single(template: &str, file_path: &str, repo: &str, branch: &str) -> String {
+    let files = vec![TemplateFile {
+        path: file_path.to_string(),
+    }];
     expand_template(template, &files, repo, branch)
 }
 
@@ -96,7 +108,9 @@ mod tests {
     use super::*;
 
     fn f(p: &str) -> TemplateFile {
-        TemplateFile { path: p.to_string() }
+        TemplateFile {
+            path: p.to_string(),
+        }
     }
 
     #[test]
@@ -141,15 +155,26 @@ mod tests {
 
     #[test]
     fn expand_template_single_resolves_per_file() {
-        let a = expand_template_single("feat({directory}): add {stem}", "maya.json", "repo", "main");
-        let b = expand_template_single("feat({directory}): add {stem}", "houdini.json", "repo", "main");
+        let a =
+            expand_template_single("feat({directory}): add {stem}", "maya.json", "repo", "main");
+        let b = expand_template_single(
+            "feat({directory}): add {stem}",
+            "houdini.json",
+            "repo",
+            "main",
+        );
         assert_eq!(a, "feat(): add maya");
         assert_eq!(b, "feat(): add houdini");
     }
 
     #[test]
     fn expand_template_single_with_directory() {
-        let out = expand_template_single("feat({directory}): add {stem}", "shortcuts/maya.json", "repo", "main");
+        let out = expand_template_single(
+            "feat({directory}): add {stem}",
+            "shortcuts/maya.json",
+            "repo",
+            "main",
+        );
         assert_eq!(out, "feat(shortcuts): add maya");
     }
 

@@ -47,7 +47,13 @@ export function LeftRail({
   onRemoveRepo: (id: number, name: string) => void;
   repositories: Repository[];
 }) {
-  const [contextMenu, setContextMenu] = useState<{ repoId: number; repoName: string; repoPath: string; x: number; y: number } | null>(null);
+  const [contextMenu, setContextMenu] = useState<{
+    repoId: number;
+    repoName: string;
+    repoPath: string;
+    x: number;
+    y: number;
+  } | null>(null);
   const [copied, setCopied] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
 
@@ -64,7 +70,13 @@ export function LeftRail({
 
   const handleContextMenu = (e: React.MouseEvent, repo: Repository) => {
     e.preventDefault();
-    setContextMenu({ repoId: repo.id, repoName: repo.name, repoPath: repo.path, x: e.clientX, y: e.clientY });
+    setContextMenu({
+      repoId: repo.id,
+      repoName: repo.name,
+      repoPath: repo.path,
+      x: e.clientX,
+      y: e.clientY,
+    });
   };
 
   const copyPath = (path: string) => {
@@ -136,7 +148,13 @@ export function LeftRail({
               onClick={(e) => {
                 e.stopPropagation();
                 const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
-                setContextMenu({ repoId: r.id, repoName: r.name, repoPath: r.path, x: rect.right, y: rect.top });
+                setContextMenu({
+                  repoId: r.id,
+                  repoName: r.name,
+                  repoPath: r.path,
+                  x: rect.right,
+                  y: rect.top,
+                });
               }}
               className="absolute right-1.5 rounded p-1 opacity-0 group-hover:opacity-100 text-[var(--color-muted)] hover:bg-[var(--color-surface-2)] hover:text-[var(--color-text)] transition-all cursor-pointer"
               title="Repository options"
@@ -178,7 +196,13 @@ export function LeftRail({
             }}
           />
           <ContextMenuItem
-            icon={copied ? <Check className="h-3.5 w-3.5 text-[var(--color-ok)]" /> : <Copy className="h-3.5 w-3.5" />}
+            icon={
+              copied ? (
+                <Check className="h-3.5 w-3.5 text-[var(--color-ok)]" />
+              ) : (
+                <Copy className="h-3.5 w-3.5" />
+              )
+            }
             label={copied ? "Path Copied!" : "Copy Path"}
             onClick={() => copyPath(contextMenu.repoPath)}
           />
@@ -235,7 +259,9 @@ function RailItem({
       {active && (
         <span className="absolute left-0 top-1/2 -translate-y-1/2 h-3.5 w-1 rounded-r bg-[var(--color-accent)]" />
       )}
-      <span className={active ? "text-[var(--color-accent)]" : "text-[var(--color-muted)]"}>{icon}</span>
+      <span className={active ? "text-[var(--color-accent)]" : "text-[var(--color-muted)]"}>
+        {icon}
+      </span>
       <span className="truncate">{label}</span>
     </button>
   );

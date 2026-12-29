@@ -1,24 +1,34 @@
 use gitoutbox_core::executor;
 use gitoutbox_lib::{
     db::{Db, QueueItemFile},
-    handle_missed_schedules,
-    tick_scheduler,
-    ExecutionLocks,
+    handle_missed_schedules, tick_scheduler, ExecutionLocks,
 };
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 fn unique_dir(label: &str) -> PathBuf {
-    let n = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+    let n = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
     let p = std::env::temp_dir().join(format!("gitoutbox-phase5-{label}-{n}"));
     std::fs::create_dir_all(&p).unwrap();
     p
 }
 
 fn git(repo: &Path, args: &[&str]) -> String {
-    let out = Command::new("git").args(args).current_dir(repo).output().unwrap();
-    assert!(out.status.success(), "git {:?} failed: {}", args, String::from_utf8_lossy(&out.stderr));
+    let out = Command::new("git")
+        .args(args)
+        .current_dir(repo)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "git {:?} failed: {}",
+        args,
+        String::from_utf8_lossy(&out.stderr)
+    );
     String::from_utf8_lossy(&out.stdout).trim().to_string()
 }
 
@@ -26,7 +36,10 @@ fn init_repo(path: &Path) {
     std::fs::create_dir_all(path).unwrap();
     git(path, &["init", "-b", "main"]);
     git(path, &["config", "user.name", "GitOutbox Test"]);
-    git(path, &["config", "user.email", "gitoutbox-test@example.invalid"]);
+    git(
+        path,
+        &["config", "user.email", "gitoutbox-test@example.invalid"],
+    );
     git(path, &["config", "commit.gpgsign", "false"]);
 }
 
@@ -40,7 +53,10 @@ fn baseline_repo(label: &str) -> (PathBuf, PathBuf) {
     std::fs::write(repo.join("baseline.txt"), "baseline\n").unwrap();
     git(&repo, &["add", "baseline.txt"]);
     git(&repo, &["commit", "-m", "baseline"]);
-    git(&repo, &["remote", "add", "origin", remote.to_str().unwrap()]);
+    git(
+        &repo,
+        &["remote", "add", "origin", remote.to_str().unwrap()],
+    );
     git(&repo, &["push", "-u", "origin", "main"]);
     (repo, remote)
 }
@@ -49,28 +65,50 @@ fn db_path(label: &str) -> PathBuf {
     unique_dir(label).join("state.sqlite")
 }
 
-fn schedule_item(db: &Db, repo: &Path, message: &str, execution_mode: &str, path: &str, scheduled_time: i64) -> (i64, i64) {
+fn schedule_item(
+    db: &Db,
+    repo: &Path,
+    message: &str,
+    execution_mode: &str,
+    path: &str,
+    scheduled_time: i64,
+) -> (i64, i64) {
     let r = db.add_repository(repo.to_str().unwrap(), "test").unwrap();
-    let id = db.create_queue_item(r.id, "main", "group", message, &[QueueItemFile {
-        path: path.to_string(), original_path: None, change_type: "modified".into(),
-    }]).unwrap();
-    db.schedule_items_with_fingerprints(r.id, &[(id, scheduled_time)], repo.to_str().unwrap()).unwrap();
+    let id = db
+        .create_queue_item(
+            r.id,
+            "main",
+            "group",
+            message,
+            &[QueueItemFile {
+                path: path.to_string(),
+                original_path: None,
+                change_type: "modified".into(),
+            }],
+        )
+        .unwrap();
+    db.schedule_items_with_fingerprints(r.id, &[(id, scheduled_time)], repo.to_str().unwrap())
+        .unwrap();
     // Override execution mode if it's not the default
     if execution_mode != "commit" {
         let conn = db.0.lock().unwrap();
         conn.execute(
             "UPDATE queue_items SET execution_mode = ?1 WHERE id = ?2",
             (execution_mode, id),
-        ).unwrap();
+        )
+        .unwrap();
     }
     (r.id, id)
 }
 
 fn raw_status(db: &Db, id: i64) -> (String, Option<String>, i64, Option<i64>) {
     let conn = db.0.lock().unwrap();
-    conn.query_row("SELECT status, commit_hash, retry_count, scheduled_time FROM queue_items WHERE id = ?1", [id], |r| {
-        Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
-    }).unwrap()
+    conn.query_row(
+        "SELECT status, commit_hash, retry_count, scheduled_time FROM queue_items WHERE id = ?1",
+        [id],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+    )
+    .unwrap()
 }
 
 #[test]
@@ -123,7 +161,7 @@ fn missed_schedule_policy_skip() {
     let (repo, _) = baseline_repo("ms-skip");
     let path = db_path("ms-skip-db");
     let db = Db::open(&path).unwrap();
-    
+
     db.set_missed_schedule_policy("skip").unwrap();
     let (_rid, id) = schedule_item(&db, &repo, "feat: skip", "commit", "a.txt", 1000);
 
@@ -137,17 +175,23 @@ fn missed_schedule_policy_ask() {
     let (repo, _) = baseline_repo("ms-ask");
     let path = db_path("ms-ask-db");
     let db = Db::open(&path).unwrap();
-    
+
     db.set_missed_schedule_policy("ask").unwrap();
     let (_rid, id) = schedule_item(&db, &repo, "feat: ask", "commit", "a.txt", 1000);
 
     handle_missed_schedules(&db, None);
     let (status, _, _, _) = raw_status(&db, id);
     assert_eq!(status, "Paused");
-    
+
     // Ensure the last error notes the missed schedule
     let conn = db.0.lock().unwrap();
-    let err: String = conn.query_row("SELECT last_error FROM queue_items WHERE id = ?1", [id], |r| r.get(0)).unwrap();
+    let err: String = conn
+        .query_row(
+            "SELECT last_error FROM queue_items WHERE id = ?1",
+            [id],
+            |r| r.get(0),
+        )
+        .unwrap();
     assert!(err.contains("MISSED_SCHEDULE"));
 }
 
@@ -156,7 +200,7 @@ fn missed_schedule_policy_redistribute() {
     let (repo, _) = baseline_repo("ms-redistribute");
     let path = db_path("ms-redistribute-db");
     let db = Db::open(&path).unwrap();
-    
+
     db.set_missed_schedule_policy("redistribute").unwrap();
     let (_rid, id1) = schedule_item(&db, &repo, "feat: red1", "commit", "a.txt", 1000);
     let (_rid, id2) = schedule_item(&db, &repo, "feat: red2", "commit", "b.txt", 1100);
@@ -166,7 +210,7 @@ fn missed_schedule_policy_redistribute() {
     let (_, _, _, time1) = raw_status(&db, id1);
     let (_, _, _, time2) = raw_status(&db, id2);
     let now = gitoutbox_lib::now_secs();
-    
+
     // Times should be shifted into the future, and relative gap (100 seconds) preserved
     assert!(time1.unwrap() >= now + 50);
     assert_eq!(time2.unwrap() - time1.unwrap(), 100);
@@ -357,55 +401,57 @@ fn push_pending_is_not_recommitted_but_retried() {
     std::fs::write(remote_hooks.join("pre-receive"), "#!/bin/sh\nexit 1\n").unwrap();
 
     tick_scheduler(&db, &locks, None);
- 
+
     let (status, hash, retry_count, _) = raw_status(&db, id);
     assert_eq!(status, "PushPending");
     assert!(hash.is_some());
     assert_eq!(retry_count, 0); // Initial push failure does not increment retry_count
- 
+
     // Tick again with push still failing (triggers first retry)
     {
         let conn = db.0.lock().unwrap();
-        conn.execute("UPDATE queue_items SET updated_at = 0 WHERE id = ?1", [id]).unwrap();
+        conn.execute("UPDATE queue_items SET updated_at = 0 WHERE id = ?1", [id])
+            .unwrap();
     }
     tick_scheduler(&db, &locks, None);
     let (status_retry, _, retry_count_retry, _) = raw_status(&db, id);
     assert_eq!(status_retry, "PushPending");
     assert_eq!(retry_count_retry, 1);
- 
+
     // Remove reject hook
     let _ = std::fs::remove_file(remote_hooks.join("pre-receive"));
- 
+
     // Tick again (needs backoff override or we simulate elapsed time)
     // To bypass the 30-second backoff in tests, we can manually reset the updated_at timestamp in SQLite.
     {
         let conn = db.0.lock().unwrap();
-        conn.execute("UPDATE queue_items SET updated_at = 0 WHERE id = ?1", [id]).unwrap();
+        conn.execute("UPDATE queue_items SET updated_at = 0 WHERE id = ?1", [id])
+            .unwrap();
     }
- 
+
     tick_scheduler(&db, &locks, None);
- 
+
     let (status2, hash2, _, _) = raw_status(&db, id);
     assert_eq!(status2, "Completed");
     assert_eq!(hash, hash2); // Verify NO new commit was created!
 }
- 
+
 #[test]
 fn removed_repository_does_not_execute() {
     let (repo, _) = baseline_repo("removed-repo");
     let path = db_path("removed-repo-db");
     let db = Db::open(&path).unwrap();
     let locks = ExecutionLocks::new();
- 
+
     std::fs::write(repo.join("a.txt"), "changed a\n").unwrap();
     let (rid, id) = schedule_item(&db, &repo, "feat: a", "commit", "a.txt", 1000);
     db.set_execution_mode("commit_only").unwrap();
- 
+
     // Remove repository from DB
     db.remove_repository(rid).unwrap();
- 
+
     tick_scheduler(&db, &locks, None);
- 
+
     // The item should be deleted from DB due to ON DELETE CASCADE
     let conn = db.0.lock().unwrap();
     let res = conn.query_row("SELECT id FROM queue_items WHERE id = ?1", [id], |_| Ok(()));
@@ -429,7 +475,11 @@ fn push_at_end_semantics_deferred_push() {
     {
         let conn = db.0.lock().unwrap();
         // Set scheduled_time of id2 to far future
-        conn.execute("UPDATE queue_items SET scheduled_time = 2000000000 WHERE id = ?1", [id2]).unwrap();
+        conn.execute(
+            "UPDATE queue_items SET scheduled_time = 2000000000 WHERE id = ?1",
+            [id2],
+        )
+        .unwrap();
     }
 
     tick_scheduler(&db, &locks, None);
@@ -447,11 +497,25 @@ fn push_at_end_semantics_deferred_push() {
     let remote_head = git(&remote, &["rev-parse", "main"]);
     assert_ne!(remote_head, hash1.clone().unwrap());
 
+    // 1b. Another tick while id2 is STILL in the future must NOT push id1 early!
+    tick_scheduler(&db, &locks, None);
+    let (status1_still, _, _, _) = raw_status(&db, id1);
+    assert_eq!(
+        status1_still, "PushPending",
+        "deferred push_at_end item must stay PushPending while future item exists"
+    );
+    let remote_head_still = git(&remote, &["rev-parse", "main"]);
+    assert_ne!(remote_head_still, hash1.clone().unwrap());
+
     // 2. Tick at 2_000_000_100 (both items due)
     {
         let conn = db.0.lock().unwrap();
         // Set scheduled_time of id2 to 1001 (so both are due now)
-        conn.execute("UPDATE queue_items SET scheduled_time = 1001 WHERE id = ?1", [id2]).unwrap();
+        conn.execute(
+            "UPDATE queue_items SET scheduled_time = 1001 WHERE id = ?1",
+            [id2],
+        )
+        .unwrap();
     }
 
     tick_scheduler(&db, &locks, None);
@@ -498,7 +562,8 @@ fn edit_scheduled_item_recaptures_fingerprints() {
         original_path: None,
         change_type: "modified".to_string(),
     }];
-    db.update_queue_item_full(id, "feat: modified message", "main", &files).unwrap();
+    db.update_queue_item_full(id, "feat: modified message", "main", &files)
+        .unwrap();
 
     // Verify fingerprints were updated/recaptured
     let new_fps = db.get_item_fingerprints(id).unwrap();
@@ -524,7 +589,9 @@ fn file_ownership_active_statuses() {
         original_path: None,
         change_type: "modified".to_string(),
     }];
-    let id1 = db.create_queue_item(r.id, "main", "group", "feat: first", &files).unwrap();
+    let id1 = db
+        .create_queue_item(r.id, "main", "group", "feat: first", &files)
+        .unwrap();
 
     // Change status of first item to Paused, Running, then PushPending and verify second item creation is rejected!
     for status in &["Paused", "Running", "PushPending"] {
@@ -533,10 +600,15 @@ fn file_ownership_active_statuses() {
             conn.execute(
                 "UPDATE queue_items SET status = ?1 WHERE id = ?2",
                 (status, id1),
-            ).unwrap();
+            )
+            .unwrap();
         }
         let res = db.create_queue_item(r.id, "main", "group", "feat: second", &files);
-        assert!(res.is_err(), "Creation of duplicate file assignment should fail when first item is {}", status);
+        assert!(
+            res.is_err(),
+            "Creation of duplicate file assignment should fail when first item is {}",
+            status
+        );
     }
 }
 
@@ -562,6 +634,3 @@ fn fingerprint_mismatch_aborts_commit_and_unstages() {
     let status_output = git(&repo, &["status", "--porcelain"]);
     assert!(status_output.contains("a.txt"));
 }
-
-
-

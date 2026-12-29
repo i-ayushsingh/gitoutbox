@@ -52,25 +52,25 @@ Before staging or committing, the executor runs several safety assertions:
 2. **Current Branch Verification**: Checks that the active checkout branch matches the target branch of the scheduled item. If they differ, it pauses (it will never run checkouts automatically).
 3. **Fingerprint Validation**: Compares the current workspace file content hashes against the hashes saved at scheduling time. Any mismatch causes the execution to pause to prevent committing unintended edits.
 4. **Operation-in-Progress Detection**: Confirms there are no active merges, rebases, cherry-picks, reverts, or bisects in progress.
-5. **Pre-staged Stash Protection**: Confirms the staging area (index) is clean. If files are already staged, it pauses to avoid absorbing unrelated work.
+5. **Pre-staged Index Protection**: Confirms the staging area (index) contains no unrelated pre-staged files. If unexpected files are already staged, it pauses to avoid absorbing unrelated work.
 
 ---
 
 ## 4. Staging & Index Verification
 
 Once preflight checks pass:
-1. The executor runs `git add` strictly for the explicit file paths assigned to the item.
-2. It runs `git status --porcelain=v2` and parses the index state.
-3. It asserts that the files staged in the index match the expected files exactly.
-4. If there is a mismatch (e.g. Git staged additional files due to system behavior), the staging is rolled back and the execution is aborted.
+1. The executor runs `git --literal-pathspecs add -- <paths>` strictly for the explicit file paths assigned to the item (including both paths for renames).
+2. It runs `git diff --cached --no-renames --name-only -z` to inspect the Git index.
+3. It asserts that the files staged in the index match the expected paths exactly, then verifies post-stage fingerprints.
+4. If there is a mismatch, only newly staged paths (never user pre-staged overlaps) are unstaged and the execution pauses.
+5. On commit failure or post-commit persistence error, `CommitFailure` distinguishes `NotCreated`, `Created { hash }`, and `Uncertain` — never falsely claiming `"Commit created: no"`.
 
 ---
 
 ## 5. Retry and Backoff Algorithm
 
-If a Git operation fails (usually pushing due to network connectivity):
-* The item transitions to `PushPending`.
-* The engine attempts up to **3 retries**.
-* Between retries, it waits using an exponential backoff timer:
-  $$\text{Wait Time} = 2^{\text{Retry Count}} \times 5 \text{ seconds}$$
-* If all 3 retries fail, execution halts, the item transitions to `Paused` (marked as `Needs Review`), and a desktop notification is sent to the developer.
+If a push fails after a commit is created (e.g. offline network):
+* The item transitions to `PushPending` (push-only retry — never recommits).
+* Retries wait **`30s`** after failure 1 and **`120s`** after failure 2 (`src-tauri/src/lib.rs`).
+* On the **3rd failure**, execution halts, the item transitions to `Paused` (`Needs Review`), and a desktop notification is sent.
+* Deferred `push_at_end` items remain `PushPending` while future `push_at_end` items on the same branch are still scheduled beyond `now`.

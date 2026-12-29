@@ -7,9 +7,9 @@
 use std::path::Path;
 use std::sync::Mutex;
 
+use crate::now_secs;
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
-use crate::now_secs;
 
 #[derive(Clone)]
 pub struct Db(pub std::sync::Arc<std::sync::Mutex<Connection>>);
@@ -100,7 +100,10 @@ pub const BUILTIN_TEMPLATES: &[(&str, &str)] = &[
     ("fix: update {stem}", "fix: update {stem}"),
     ("chore: update {stem}", "chore: update {stem}"),
     ("docs: update {stem}", "docs: update {stem}"),
-    ("feat({directory}): add {stem}", "feat({directory}): add {stem}"),
+    (
+        "feat({directory}): add {stem}",
+        "feat({directory}): add {stem}",
+    ),
 ];
 
 /// Struct representing a due queue item.
@@ -158,11 +161,11 @@ impl Db {
         target_branch: &str,
     ) -> rusqlite::Result<i64> {
         let conn = self.0.lock().unwrap();
-        if let Ok(id) =
-            conn.query_row("SELECT id FROM queues WHERE repository_id = ?1", [repository_id], |r| {
-                r.get::<_, i64>(0)
-            })
-        {
+        if let Ok(id) = conn.query_row(
+            "SELECT id FROM queues WHERE repository_id = ?1",
+            [repository_id],
+            |r| r.get::<_, i64>(0),
+        ) {
             return Ok(id);
         }
         let now = now_secs();
@@ -175,7 +178,10 @@ impl Db {
     }
 
     /// List all file paths currently owned by active Draft/Scheduled items in a repository.
-    pub fn list_assigned_files(&self, repository_id: i64) -> rusqlite::Result<Vec<(String, i64, String)>> {
+    pub fn list_assigned_files(
+        &self,
+        repository_id: i64,
+    ) -> rusqlite::Result<Vec<(String, i64, String)>> {
         let conn = self.0.lock().unwrap();
         let mut stmt = conn.prepare(
             "SELECT qif.path, qi.id, qi.commit_message
@@ -186,7 +192,11 @@ impl Db {
              ORDER BY qif.path",
         )?;
         let rows = stmt.query_map([repository_id], |r| {
-            Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, String>(2)?))
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, String>(2)?,
+            ))
         })?;
         rows.collect()
     }
@@ -220,7 +230,8 @@ impl Db {
         for p in paths {
             params.push(Box::new(p.clone()));
         }
-        let param_refs: Vec<&dyn rusqlite::types::ToSql> = params.iter().map(|p| p.as_ref()).collect();
+        let param_refs: Vec<&dyn rusqlite::types::ToSql> =
+            params.iter().map(|p| p.as_ref()).collect();
         let mut stmt = conn.prepare(&sql)?;
         let rows = stmt.query_map(param_refs.as_slice(), |r| {
             Ok(FileConflict {
@@ -253,7 +264,8 @@ impl Db {
             if paths.is_empty() {
                 Vec::new()
             } else {
-                let placeholders: Vec<String> = (0..paths.len()).map(|i| format!("?{}", i + 2)).collect();
+                let placeholders: Vec<String> =
+                    (0..paths.len()).map(|i| format!("?{}", i + 2)).collect();
                 let sql = format!(
                     "SELECT qif.path, qi.id, qi.commit_message
                      FROM queue_item_files qif
@@ -269,7 +281,8 @@ impl Db {
                 for p in &paths {
                     params.push(Box::new(p.clone()));
                 }
-                let param_refs: Vec<&dyn rusqlite::types::ToSql> = params.iter().map(|p| p.as_ref()).collect();
+                let param_refs: Vec<&dyn rusqlite::types::ToSql> =
+                    params.iter().map(|p| p.as_ref()).collect();
                 let mut stmt = conn.prepare(&sql)?;
                 let rows = stmt.query_map(param_refs.as_slice(), |r| {
                     Ok(FileConflict {
@@ -289,7 +302,10 @@ impl Db {
             let paths_str: Vec<String> = conflicts.iter().map(|c| c.path.clone()).collect();
             return Err(rusqlite::Error::SqliteFailure(
                 rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CONSTRAINT),
-                Some(format!("File already assigned to another draft: {}", paths_str.join(", "))),
+                Some(format!(
+                    "File already assigned to another draft: {}",
+                    paths_str.join(", ")
+                )),
             ));
         }
         let tx = conn.transaction()?;
@@ -300,7 +316,8 @@ impl Db {
              VALUES (?1, ?2, ?3, ?4, 'commit', 'Draft', 0, ?5, ?6)",
             (queue_id, title, commit_message, target_branch, now, now),
         )?;
-        let item_id: i64 = tx.query_row("SELECT last_insert_rowid()", [], |r| r.get::<_, i64>(0))?;
+        let item_id: i64 =
+            tx.query_row("SELECT last_insert_rowid()", [], |r| r.get::<_, i64>(0))?;
         let mut seen = std::collections::HashSet::new();
         for f in files {
             if !seen.insert(&f.path) {
@@ -325,7 +342,10 @@ impl Db {
         items: &[BatchItem],
     ) -> rusqlite::Result<BatchResult> {
         if items.is_empty() {
-            return Ok(BatchResult { created_ids: Vec::new(), count: 0 });
+            return Ok(BatchResult {
+                created_ids: Vec::new(),
+                count: 0,
+            });
         }
         let mut conn = self.0.lock().unwrap();
 
@@ -354,7 +374,9 @@ impl Db {
 
         // Check ownership against existing active items.
         let conflicts = {
-            let placeholders: Vec<String> = (0..deduped_paths.len()).map(|i| format!("?{}", i + 2)).collect();
+            let placeholders: Vec<String> = (0..deduped_paths.len())
+                .map(|i| format!("?{}", i + 2))
+                .collect();
             let sql = format!(
                 "SELECT qif.path, qi.id, qi.commit_message
                  FROM queue_item_files qif
@@ -370,7 +392,8 @@ impl Db {
             for p in &deduped_paths {
                 params.push(Box::new(p.clone()));
             }
-            let param_refs: Vec<&dyn rusqlite::types::ToSql> = params.iter().map(|p| p.as_ref()).collect();
+            let param_refs: Vec<&dyn rusqlite::types::ToSql> =
+                params.iter().map(|p| p.as_ref()).collect();
             let mut stmt = conn.prepare(&sql)?;
             let rows = stmt.query_map(param_refs.as_slice(), |r| {
                 Ok(FileConflict {
@@ -389,7 +412,10 @@ impl Db {
             let paths_str: Vec<String> = conflicts.iter().map(|c| c.path.clone()).collect();
             return Err(rusqlite::Error::SqliteFailure(
                 rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CONSTRAINT),
-                Some(format!("File already assigned to another draft: {}", paths_str.join(", "))),
+                Some(format!(
+                    "File already assigned to another draft: {}",
+                    paths_str.join(", ")
+                )),
             ));
         }
 
@@ -405,7 +431,8 @@ impl Db {
                  VALUES (?1, ?2, ?3, ?4, 'commit', 'Draft', 0, ?5, ?6)",
                 (queue_id, &item.title, &item.commit_message, target_branch, now, now),
             )?;
-            let item_id: i64 = tx.query_row("SELECT last_insert_rowid()", [], |r| r.get::<_, i64>(0))?;
+            let item_id: i64 =
+                tx.query_row("SELECT last_insert_rowid()", [], |r| r.get::<_, i64>(0))?;
             for f in &item.files {
                 tx.execute(
                     "INSERT INTO queue_item_files (queue_item_id, path, original_path, change_type) VALUES (?1, ?2, ?3, ?4)",
@@ -416,7 +443,10 @@ impl Db {
         }
 
         tx.commit()?;
-        Ok(BatchResult { count: created_ids.len(), created_ids })
+        Ok(BatchResult {
+            count: created_ids.len(),
+            created_ids,
+        })
     }
 
     /// Get a single queue item with its files.
@@ -466,12 +496,14 @@ impl Db {
              FROM repositories r JOIN queues q ON q.repository_id = r.id
              WHERE q.id = ?1",
             [item.queue_id],
-            |r| Ok(Repository {
-                id: r.get(0)?,
-                path: r.get(1)?,
-                name: r.get(2)?,
-                created_at: r.get(3)?,
-            }),
+            |r| {
+                Ok(Repository {
+                    id: r.get(0)?,
+                    path: r.get(1)?,
+                    name: r.get(2)?,
+                    created_at: r.get(3)?,
+                })
+            },
         )?;
         Ok(QueueItemContext { item, repository })
     }
@@ -505,7 +537,20 @@ impl Db {
             ))
         })?;
         for row in rows {
-            let (id, queue_id, repo_id, title, msg, branch, mode, status, scheduled_time, commit_hash, updated_at, last_error) = row?;
+            let (
+                id,
+                queue_id,
+                repo_id,
+                title,
+                msg,
+                branch,
+                mode,
+                status,
+                scheduled_time,
+                commit_hash,
+                updated_at,
+                last_error,
+            ) = row?;
             let mut fstmt = conn.prepare(
                 "SELECT path, original_path, change_type FROM queue_item_files WHERE queue_item_id = ?1",
             )?;
@@ -542,15 +587,16 @@ impl Db {
         commit_message: &str,
     ) -> rusqlite::Result<()> {
         let conn = self.0.lock().unwrap();
-        let status: String = conn.query_row(
-            "SELECT status FROM queue_items WHERE id = ?1",
-            [id],
-            |r| r.get(0),
-        )?;
+        let status: String =
+            conn.query_row("SELECT status FROM queue_items WHERE id = ?1", [id], |r| {
+                r.get(0)
+            })?;
         if status != "Draft" && status != "Scheduled" {
             return Err(rusqlite::Error::SqliteFailure(
                 rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CONSTRAINT),
-                Some(format!("Only Draft or Scheduled items can be edited (current status: {status})")),
+                Some(format!(
+                    "Only Draft or Scheduled items can be edited (current status: {status})"
+                )),
             ));
         }
         conn.execute(
@@ -586,13 +632,16 @@ impl Db {
         if status != "Draft" && status != "Scheduled" {
             return Err(rusqlite::Error::SqliteFailure(
                 rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CONSTRAINT),
-                Some(format!("Only Draft or Scheduled items can be edited (current status: {status})")),
+                Some(format!(
+                    "Only Draft or Scheduled items can be edited (current status: {status})"
+                )),
             ));
         }
 
         // Get current file paths for this item.
         let current_paths: std::collections::HashSet<String> = {
-            let mut stmt = conn.prepare("SELECT path FROM queue_item_files WHERE queue_item_id = ?1")?;
+            let mut stmt =
+                conn.prepare("SELECT path FROM queue_item_files WHERE queue_item_id = ?1")?;
             let rows = stmt.query_map([id], |r| r.get::<_, String>(0))?;
             let mut s = std::collections::HashSet::new();
             for row in rows {
@@ -605,13 +654,13 @@ impl Db {
         let new_path_set: std::collections::HashSet<String> = new_paths.iter().cloned().collect();
 
         // Only check ownership for files being ADDED (not already in this item).
-        let paths_to_check: Vec<String> = new_path_set
-            .difference(&current_paths)
-            .cloned()
-            .collect();
+        let paths_to_check: Vec<String> =
+            new_path_set.difference(&current_paths).cloned().collect();
 
         if !paths_to_check.is_empty() {
-            let placeholders: Vec<String> = (0..paths_to_check.len()).map(|i| format!("?{}", i + 3)).collect();
+            let placeholders: Vec<String> = (0..paths_to_check.len())
+                .map(|i| format!("?{}", i + 3))
+                .collect();
             let sql = format!(
                 "SELECT qif.path, qi.id, qi.commit_message
                  FROM queue_item_files qif
@@ -629,7 +678,8 @@ impl Db {
             for p in &paths_to_check {
                 params.push(Box::new(p.clone()));
             }
-            let param_refs: Vec<&dyn rusqlite::types::ToSql> = params.iter().map(|p| p.as_ref()).collect();
+            let param_refs: Vec<&dyn rusqlite::types::ToSql> =
+                params.iter().map(|p| p.as_ref()).collect();
             let mut stmt = conn.prepare(&sql)?;
             let rows = stmt.query_map(param_refs.as_slice(), |r| {
                 Ok(FileConflict {
@@ -646,7 +696,10 @@ impl Db {
                 let paths_str: Vec<String> = conflicts.iter().map(|c| c.path.clone()).collect();
                 return Err(rusqlite::Error::SqliteFailure(
                     rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CONSTRAINT),
-                    Some(format!("File already assigned to another draft: {}", paths_str.join(", "))),
+                    Some(format!(
+                        "File already assigned to another draft: {}",
+                        paths_str.join(", ")
+                    )),
                 ));
             }
         }
@@ -660,11 +713,10 @@ impl Db {
             }
         }
 
-        let status: String = conn.query_row(
-            "SELECT status FROM queue_items WHERE id = ?1",
-            [id],
-            |r| r.get(0),
-        )?;
+        let status: String =
+            conn.query_row("SELECT status FROM queue_items WHERE id = ?1", [id], |r| {
+                r.get(0)
+            })?;
         let repo_path: String = conn.query_row(
             "SELECT path FROM repositories WHERE id = ?1",
             [repository_id],
@@ -691,11 +743,14 @@ impl Db {
                         Some(format!("Fingerprint path validation failed: {e}")),
                     )
                 })?;
-                let fp = exec::compute_fingerprint(repo_root, &f.path, &f.change_type, &f.original_path)
-                    .ok_or_else(|| rusqlite::Error::SqliteFailure(
-                        rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CONSTRAINT),
-                        Some(format!("Cannot compute fingerprint for '{}'", f.path)),
-                    ))?;
+                let fp =
+                    exec::compute_fingerprint(repo_root, &f.path, &f.change_type, &f.original_path)
+                        .ok_or_else(|| {
+                            rusqlite::Error::SqliteFailure(
+                                rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CONSTRAINT),
+                                Some(format!("Cannot compute fingerprint for '{}'", f.path)),
+                            )
+                        })?;
                 fingerprints.push(Some(fp.to_stored()));
             }
         }
@@ -709,7 +764,10 @@ impl Db {
             (title, commit_message, target_branch, now, id),
         )?;
         // Replace file list atomically.
-        tx.execute("DELETE FROM queue_item_files WHERE queue_item_id = ?1", [id])?;
+        tx.execute(
+            "DELETE FROM queue_item_files WHERE queue_item_id = ?1",
+            [id],
+        )?;
         for (i, f) in deduped_files.iter().enumerate() {
             let fp = if status == "Scheduled" {
                 fingerprints.get(i).cloned().flatten()
@@ -738,7 +796,10 @@ impl Db {
         let conn = self.0.lock().unwrap();
         let mut stmt = conn.prepare("SELECT name, template FROM commit_templates ORDER BY id")?;
         let rows = stmt.query_map([], |r| {
-            Ok(Template { name: r.get(0)?, template: r.get(1)? })
+            Ok(Template {
+                name: r.get(0)?,
+                template: r.get(1)?,
+            })
         })?;
         rows.collect()
     }
@@ -772,7 +833,12 @@ impl Db {
         let source: Template = conn.query_row(
             "SELECT name, template FROM commit_templates WHERE name = ?1",
             [source_name],
-            |r| Ok(Template { name: r.get(0)?, template: r.get(1)? }),
+            |r| {
+                Ok(Template {
+                    name: r.get(0)?,
+                    template: r.get(1)?,
+                })
+            },
         )?;
         let new_name = format!("{} (copy)", source.name);
         // If " (copy)" already exists, append a number.
@@ -958,22 +1024,36 @@ impl Db {
                         Some(format!("Fingerprint path validation failed: {e}")),
                     )
                 })?;
+                if change_type == "renamed" {
+                    if let Some(orig) = original_path.as_deref().filter(|s| !s.is_empty()) {
+                        exec::validate_assigned_path(repo_root, orig).map_err(|e| {
+                            rusqlite::Error::SqliteFailure(
+                                rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CONSTRAINT),
+                                Some(format!("Fingerprint original_path validation failed: {e}")),
+                            )
+                        })?;
+                    }
+                }
                 let fp = exec::compute_fingerprint(repo_root, path, change_type, original_path)
-                    .ok_or_else(|| rusqlite::Error::SqliteFailure(
-                        rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CONSTRAINT),
-                        Some(format!("Cannot compute fingerprint for '{path}'")),
-                    ))?;
+                    .ok_or_else(|| {
+                        rusqlite::Error::SqliteFailure(
+                            rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CONSTRAINT),
+                            Some(format!("Cannot compute fingerprint for '{path}'")),
+                        )
+                    })?;
                 fps.push(fp.to_stored());
             }
             all_fingerprints.push((item_id, fps));
         }
 
         // All fingerprints computed — persist everything atomically.
-        let execution_mode: String = conn.query_row(
-            "SELECT value FROM settings WHERE key = 'execution_mode'",
-            [],
-            |r| r.get(0),
-        ).unwrap_or_else(|_| "commit_only".to_string());
+        let execution_mode: String = conn
+            .query_row(
+                "SELECT value FROM settings WHERE key = 'execution_mode'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap_or_else(|_| "commit_only".to_string());
         let tx = conn.transaction()?;
         let now = now_secs();
 
@@ -986,7 +1066,9 @@ impl Db {
 
             // Persist fingerprints for this item's files.
             let file_ids: Vec<i64> = {
-                let mut stmt = tx.prepare("SELECT id FROM queue_item_files WHERE queue_item_id = ?1 ORDER BY id")?;
+                let mut stmt = tx.prepare(
+                    "SELECT id FROM queue_item_files WHERE queue_item_id = ?1 ORDER BY id",
+                )?;
                 let rows = stmt.query_map([item_id], |r| r.get(0))?;
                 let mut ids = Vec::new();
                 for row in rows {
@@ -1069,10 +1151,7 @@ impl Db {
     }
 
     /// Unschedule items: return to Draft, clear scheduled_time AND fingerprints.
-    pub fn unschedule_items(
-        &self,
-        item_ids: &[i64],
-    ) -> rusqlite::Result<()> {
+    pub fn unschedule_items(&self, item_ids: &[i64]) -> rusqlite::Result<()> {
         if item_ids.is_empty() {
             return Ok(());
         }
@@ -1093,7 +1172,9 @@ impl Db {
             if status != "Scheduled" && status != "Paused" {
                 return Err(rusqlite::Error::SqliteFailure(
                     rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CONSTRAINT),
-                    Some(format!("Item {item_id} is not Scheduled or Paused (status: {status})")),
+                    Some(format!(
+                        "Item {item_id} is not Scheduled or Paused (status: {status})"
+                    )),
                 ));
             }
         }
@@ -1149,13 +1230,17 @@ impl Db {
         let mut params: Vec<Box<dyn rusqlite::types::ToSql>> = Vec::new();
         let param_idx = 1;
         if let Some((from, to)) = from_time.zip(to_time) {
-            sql.push_str(&format!(" AND qi.scheduled_time >= ?{param_idx} AND qi.scheduled_time < ?{}", param_idx + 1));
+            sql.push_str(&format!(
+                " AND qi.scheduled_time >= ?{param_idx} AND qi.scheduled_time < ?{}",
+                param_idx + 1
+            ));
             params.push(Box::new(from));
             params.push(Box::new(to));
         }
         sql.push_str(" ORDER BY qi.scheduled_time ASC, qi.id ASC");
 
-        let param_refs: Vec<&dyn rusqlite::types::ToSql> = params.iter().map(|p| p.as_ref()).collect();
+        let param_refs: Vec<&dyn rusqlite::types::ToSql> =
+            params.iter().map(|p| p.as_ref()).collect();
         let mut stmt = conn.prepare(&sql)?;
         let rows = stmt.query_map(param_refs.as_slice(), |r| {
             Ok((
@@ -1176,7 +1261,20 @@ impl Db {
 
         let mut items = Vec::new();
         for row in rows {
-            let (id, queue_id, repository_id, title, msg, branch, mode, status, scheduled_time, commit_hash, updated_at, last_error) = row?;
+            let (
+                id,
+                queue_id,
+                repository_id,
+                title,
+                msg,
+                branch,
+                mode,
+                status,
+                scheduled_time,
+                commit_hash,
+                updated_at,
+                last_error,
+            ) = row?;
             let mut fstmt = conn.prepare(
                 "SELECT path, original_path, change_type FROM queue_item_files WHERE queue_item_id = ?1",
             )?;
@@ -1216,8 +1314,11 @@ impl Db {
         fingerprints: &[Option<String>],
     ) -> rusqlite::Result<()> {
         let conn = self.0.lock().unwrap();
-        let mut stmt = conn.prepare("SELECT id FROM queue_item_files WHERE queue_item_id = ?1 ORDER BY id")?;
-        let file_ids: Vec<i64> = stmt.query_map([item_id], |r| r.get(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut stmt =
+            conn.prepare("SELECT id FROM queue_item_files WHERE queue_item_id = ?1 ORDER BY id")?;
+        let file_ids: Vec<i64> = stmt
+            .query_map([item_id], |r| r.get(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
         for (i, file_id) in file_ids.iter().enumerate() {
             let fp = fingerprints.get(i).and_then(|f| f.as_deref());
             conn.execute(
@@ -1234,7 +1335,9 @@ impl Db {
         let mut stmt = conn.prepare(
             "SELECT fingerprint FROM queue_item_files WHERE queue_item_id = ?1 ORDER BY id",
         )?;
-        let fps = stmt.query_map([item_id], |r| r.get(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        let fps = stmt
+            .query_map([item_id], |r| r.get(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(fps)
     }
 
@@ -1260,7 +1363,9 @@ impl Db {
         if changed != 1 {
             return Err(rusqlite::Error::SqliteFailure(
                 rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CONSTRAINT),
-                Some(format!("Item {item_id} is not executable or is already Running")),
+                Some(format!(
+                    "Item {item_id} is not executable or is already Running"
+                )),
             ));
         }
         Ok(())
@@ -1363,10 +1468,16 @@ impl Db {
         if status != "Scheduled" && status != "Paused" {
             return Err(rusqlite::Error::SqliteFailure(
                 rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CONSTRAINT),
-                Some(format!("Item {item_id} is not Scheduled or Paused (status: {status})")),
+                Some(format!(
+                    "Item {item_id} is not Scheduled or Paused (status: {status})"
+                )),
             ));
         }
-        let next_status = if commit_hash.as_deref().map(|h| !h.trim().is_empty()).unwrap_or(false) {
+        let next_status = if commit_hash
+            .as_deref()
+            .map(|h| !h.trim().is_empty())
+            .unwrap_or(false)
+        {
             "PushPending"
         } else {
             "Scheduled"
@@ -1415,7 +1526,8 @@ impl Db {
             "SELECT value FROM settings WHERE key = 'missed_schedule_policy'",
             [],
             |r| r.get(0),
-        ).unwrap_or_else(|_| "run_immediately".to_string())
+        )
+        .unwrap_or_else(|_| "run_immediately".to_string())
     }
 
     /// Set the missed schedule policy setting in SQLite settings.
@@ -1444,7 +1556,8 @@ impl Db {
         for id in item_ids {
             params.push(Box::new(*id));
         }
-        let param_refs: Vec<&dyn rusqlite::types::ToSql> = params.iter().map(|p| p.as_ref()).collect();
+        let param_refs: Vec<&dyn rusqlite::types::ToSql> =
+            params.iter().map(|p| p.as_ref()).collect();
         conn.execute(&sql, param_refs.as_slice())?;
         Ok(())
     }
@@ -1466,7 +1579,8 @@ impl Db {
         for id in item_ids {
             params.push(Box::new(*id));
         }
-        let param_refs: Vec<&dyn rusqlite::types::ToSql> = params.iter().map(|p| p.as_ref()).collect();
+        let param_refs: Vec<&dyn rusqlite::types::ToSql> =
+            params.iter().map(|p| p.as_ref()).collect();
         conn.execute(&sql, param_refs.as_slice())?;
         Ok(())
     }
@@ -1488,7 +1602,8 @@ impl Db {
         for id in item_ids {
             params.push(Box::new(*id));
         }
-        let param_refs: Vec<&dyn rusqlite::types::ToSql> = params.iter().map(|p| p.as_ref()).collect();
+        let param_refs: Vec<&dyn rusqlite::types::ToSql> =
+            params.iter().map(|p| p.as_ref()).collect();
         conn.execute(&sql, param_refs.as_slice())?;
         Ok(())
     }
@@ -1546,7 +1661,8 @@ impl Db {
             "SELECT value FROM settings WHERE key = 'execution_mode'",
             [],
             |r| r.get(0),
-        ).unwrap_or_else(|_| "commit_only".to_string())
+        )
+        .unwrap_or_else(|_| "commit_only".to_string())
     }
 
     /// Set the execution mode setting in SQLite settings.
@@ -1597,9 +1713,8 @@ impl Db {
 
     /// Persist application preferences as JSON in SQLite settings.
     pub fn set_app_preferences(&self, prefs: &AppPreferences) -> rusqlite::Result<()> {
-        let json = serde_json::to_string(prefs).map_err(|e| {
-            rusqlite::Error::ToSqlConversionFailure(Box::new(e))
-        })?;
+        let json = serde_json::to_string(prefs)
+            .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
         let conn = self.0.lock().unwrap();
         conn.execute(
             "INSERT OR REPLACE INTO settings (key, value) VALUES ('app_preferences', ?1)",
@@ -1639,7 +1754,8 @@ impl Db {
         }
         let conn = self.0.lock().unwrap();
         let file_ids: Vec<i64> = {
-            let mut stmt = conn.prepare("SELECT id FROM queue_item_files WHERE queue_item_id = ?1 ORDER BY id")?;
+            let mut stmt = conn
+                .prepare("SELECT id FROM queue_item_files WHERE queue_item_id = ?1 ORDER BY id")?;
             let rows = stmt.query_map([item_id], |r| r.get(0))?;
             rows.collect::<rusqlite::Result<Vec<_>>>()?
         };
@@ -1665,11 +1781,17 @@ impl Db {
     /// that specific queue item.
     pub fn reconcile_all_on_startup(&self) -> rusqlite::Result<Vec<(i64, String)>> {
         let conn = self.0.lock().unwrap();
-        let mut stmt = conn.prepare("SELECT id FROM queue_items WHERE status = 'Running' ORDER BY id")?;
-        let ids = stmt.query_map([], |r| r.get::<_, i64>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut stmt = conn.prepare(
+            "SELECT id FROM queue_items WHERE status IN ('Running', 'Validating', 'Staging', 'Committing', 'Pushing') ORDER BY id",
+        )?;
+        let ids = stmt
+            .query_map([], |r| r.get::<_, i64>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
         drop(stmt);
         drop(conn);
-        ids.into_iter().map(|id| self.reconcile_running_item(id)).collect()
+        ids.into_iter()
+            .map(|id| self.reconcile_running_item(id))
+            .collect()
     }
 
     /// Compatibility entry point used by callers that are reconciling one
@@ -1680,16 +1802,25 @@ impl Db {
             "SELECT qi.id FROM queue_items qi
              JOIN queues q ON q.id = qi.queue_id
              JOIN repositories r ON r.id = q.repository_id
-             WHERE qi.status = 'Running' AND r.path = ?1 ORDER BY qi.id",
+             WHERE qi.status IN ('Running', 'Validating', 'Staging', 'Committing', 'Pushing') AND r.path = ?1 ORDER BY qi.id",
         )?;
-        let ids = stmt.query_map([repo_path], |r| r.get::<_, i64>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        let ids = stmt
+            .query_map([repo_path], |r| r.get::<_, i64>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
         drop(stmt);
         drop(conn);
-        ids.into_iter().map(|id| self.reconcile_running_item(id)).collect()
+        ids.into_iter()
+            .map(|id| self.reconcile_running_item(id))
+            .collect()
     }
 
     fn reconcile_running_item(&self, item_id: i64) -> rusqlite::Result<(i64, String)> {
         let context = self.get_queue_item_context(item_id)?;
+        let effective_mode = if context.item.execution_mode == "commit" {
+            self.get_execution_mode()
+        } else {
+            context.item.execution_mode.clone()
+        };
         let repo_root = std::path::Path::new(&context.repository.path);
         let (commit_hash, pre_commit_head): (Option<String>, Option<String>) = {
             let conn = self.0.lock().unwrap();
@@ -1701,7 +1832,7 @@ impl Db {
         };
 
         if let Some(hash) = commit_hash.filter(|h| !h.is_empty()) {
-            let status = if execution_mode_requires_push(&context.item.execution_mode) {
+            let status = if execution_mode_requires_push(&effective_mode) {
                 "PushPending"
             } else {
                 "Completed"
@@ -1713,13 +1844,19 @@ impl Db {
         let current_head = match gitoutbox_core::executor::get_head_hash(repo_root) {
             Ok(head) => head,
             Err(_) => {
-                self.mark_recovery_ambiguous(item_id, "RECOVERY_AMBIGUOUS: unable to inspect repository HEAD")?;
+                self.mark_recovery_ambiguous(
+                    item_id,
+                    "RECOVERY_AMBIGUOUS: unable to inspect repository HEAD",
+                )?;
                 return Ok((item_id, "Paused".to_string()));
             }
         };
 
         let Some(pre) = pre_commit_head else {
-            self.mark_recovery_ambiguous(item_id, "RECOVERY_AMBIGUOUS: missing pre-commit HEAD evidence")?;
+            self.mark_recovery_ambiguous(
+                item_id,
+                "RECOVERY_AMBIGUOUS: missing pre-commit HEAD evidence",
+            )?;
             return Ok((item_id, "Paused".to_string()));
         };
 
@@ -1745,10 +1882,16 @@ impl Db {
         expected_paths.sort();
         expected_paths.dedup();
         let actual_paths = gitoutbox_core::executor::get_head_commit_paths(repo_root).ok();
-        let paths_match = actual_paths.as_ref().map(|paths| paths.as_slice() == expected_paths.as_slice()).unwrap_or(false);
+        let paths_match = actual_paths
+            .as_ref()
+            .map(|paths| paths.as_slice() == expected_paths.as_slice())
+            .unwrap_or(false);
 
-        if parent_matches && actual_message.as_deref() == Some(expected_message.as_str()) && paths_match {
-            let status = if execution_mode_requires_push(&context.item.execution_mode) {
+        if parent_matches
+            && actual_message.as_deref() == Some(expected_message.as_str())
+            && paths_match
+        {
+            let status = if execution_mode_requires_push(&effective_mode) {
                 "PushPending"
             } else {
                 "Completed"
@@ -1757,7 +1900,10 @@ impl Db {
             return Ok((item_id, status.to_string()));
         }
 
-        self.mark_recovery_ambiguous(item_id, "RECOVERY_AMBIGUOUS: HEAD attribution did not match commit evidence")?;
+        self.mark_recovery_ambiguous(
+            item_id,
+            "RECOVERY_AMBIGUOUS: HEAD attribution did not match commit evidence",
+        )?;
         Ok((item_id, "Paused".to_string()))
     }
 
@@ -1832,14 +1978,18 @@ impl Db {
             param_idx += 1;
         }
         if let Some((from, to)) = time_range {
-            sql.push_str(&format!(" AND qi.scheduled_time >= ?{param_idx} AND qi.scheduled_time < ?{}", param_idx + 1));
+            sql.push_str(&format!(
+                " AND qi.scheduled_time >= ?{param_idx} AND qi.scheduled_time < ?{}",
+                param_idx + 1
+            ));
             params.push(Box::new(from));
             params.push(Box::new(to));
         }
 
         sql.push_str(" ORDER BY qi.scheduled_time ASC, qi.id ASC");
 
-        let param_refs: Vec<&dyn rusqlite::types::ToSql> = params.iter().map(|p| p.as_ref()).collect();
+        let param_refs: Vec<&dyn rusqlite::types::ToSql> =
+            params.iter().map(|p| p.as_ref()).collect();
         let mut stmt = conn.prepare(&sql)?;
         let rows = stmt.query_map(param_refs.as_slice(), |r| {
             Ok((
@@ -1860,7 +2010,20 @@ impl Db {
 
         let mut items = Vec::new();
         for row in rows {
-            let (id, queue_id, repo_id, title, msg, branch, mode, status, scheduled_time, commit_hash, updated_at, last_error) = row?;
+            let (
+                id,
+                queue_id,
+                repo_id,
+                title,
+                msg,
+                branch,
+                mode,
+                status,
+                scheduled_time,
+                commit_hash,
+                updated_at,
+                last_error,
+            ) = row?;
             let mut fstmt = conn.prepare(
                 "SELECT path, original_path, change_type FROM queue_item_files WHERE queue_item_id = ?1",
             )?;
@@ -1892,33 +2055,55 @@ impl Db {
 }
 
 impl Db {
-    /// Open (or create) the database file and run migrations.
+    /// Acquire the SQLite mutex without panicking on poison.
+    pub fn conn(&self) -> rusqlite::Result<std::sync::MutexGuard<'_, Connection>> {
+        self.0.lock().map_err(|_| {
+            rusqlite::Error::SqliteFailure(
+                rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_BUSY),
+                Some("Database mutex is poisoned".to_string()),
+            )
+        })
+    }
+
+    /// Open (or create) the database file, configure durability/busy timeout,
+    /// run a quick integrity check, and apply migrations.
     pub fn open(path: &Path) -> rusqlite::Result<Self> {
         let conn = Connection::open(path)?;
+        conn.busy_timeout(std::time::Duration::from_secs(5))?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
+        let check: String = conn.query_row("PRAGMA quick_check", [], |r| r.get(0))?;
+        if check != "ok" {
+            return Err(rusqlite::Error::SqliteFailure(
+                rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CORRUPT),
+                Some(format!("SQLite integrity check failed: {check}")),
+            ));
+        }
         migrate(&conn)?;
         Ok(Db(std::sync::Arc::new(Mutex::new(conn))))
     }
 
     pub fn add_repository(&self, path: &str, name: &str) -> rusqlite::Result<Repository> {
         let now = now_secs();
-        let conn = self.0.lock().unwrap();
+        let conn = self.conn()?;
         conn.execute(
             "INSERT INTO repositories (path, name, created_at) VALUES (?1, ?2, ?3)
              ON CONFLICT(path) DO UPDATE SET name = excluded.name",
             (path, name, now),
         )?;
-        let id = conn.query_row(
-            "SELECT id FROM repositories WHERE path = ?1",
-            [path],
-            |r| r.get(0),
-        )?;
-        Ok(Repository { id, path: path.to_string(), name: name.to_string(), created_at: now })
+        let id = conn.query_row("SELECT id FROM repositories WHERE path = ?1", [path], |r| {
+            r.get(0)
+        })?;
+        Ok(Repository {
+            id,
+            path: path.to_string(),
+            name: name.to_string(),
+            created_at: now,
+        })
     }
 
     pub fn list_repositories(&self) -> rusqlite::Result<Vec<Repository>> {
-        let conn = self.0.lock().unwrap();
+        let conn = self.conn()?;
         let mut stmt =
             conn.prepare("SELECT id, path, name, created_at FROM repositories ORDER BY name")?;
         let rows = stmt.query_map([], |r| {
@@ -1933,7 +2118,7 @@ impl Db {
     }
 
     pub fn count_scheduled_items(&self, repository_id: i64) -> rusqlite::Result<i64> {
-        let conn = self.0.lock().unwrap();
+        let conn = self.conn()?;
         conn.query_row(
             "SELECT COUNT(*) FROM queue_items qi
              JOIN queues q ON q.id = qi.queue_id
@@ -1943,23 +2128,35 @@ impl Db {
         )
     }
 
-    pub fn has_future_push_at_end_items(&self, repository_id: i64, current_time: i64) -> rusqlite::Result<bool> {
-        let conn = self.0.lock().unwrap();
-        let global_mode: String = conn.query_row(
-            "SELECT value FROM settings WHERE key = 'execution_mode'",
-            [],
-            |r| r.get(0),
-        ).unwrap_or_else(|_| "commit".to_string());
+    pub fn has_future_push_at_end_items(
+        &self,
+        repository_id: i64,
+        target_branch: &str,
+        current_time: i64,
+    ) -> rusqlite::Result<bool> {
+        let conn = self.conn()?;
+        let global_mode: String = conn
+            .query_row(
+                "SELECT value FROM settings WHERE key = 'execution_mode'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap_or_else(|_| "commit".to_string());
 
         let mut stmt = conn.prepare(
             "SELECT qi.execution_mode FROM queue_items qi
              JOIN queues q ON q.id = qi.queue_id
-             WHERE q.repository_id = ?1 AND qi.status = 'Scheduled' AND qi.scheduled_time > ?2",
+             WHERE q.repository_id = ?1 AND qi.target_branch = ?2
+               AND qi.status = 'Scheduled' AND qi.scheduled_time > ?3",
         )?;
-        let mut rows = stmt.query([repository_id, current_time])?;
+        let mut rows = stmt.query((repository_id, target_branch, current_time))?;
         while let Some(row) = rows.next()? {
             let mode: String = row.get(0)?;
-            let resolved_mode = if mode == "commit" { &global_mode } else { &mode };
+            let resolved_mode = if mode == "commit" {
+                &global_mode
+            } else {
+                &mode
+            };
             if resolved_mode == "push_at_end" {
                 return Ok(true);
             }
@@ -1967,11 +2164,15 @@ impl Db {
         Ok(false)
     }
 
-    pub fn complete_all_push_pending(&self, repository_id: i64, target_branch: &str) -> rusqlite::Result<()> {
-        let conn = self.0.lock().unwrap();
+    pub fn complete_all_push_pending(
+        &self,
+        repository_id: i64,
+        target_branch: &str,
+    ) -> rusqlite::Result<()> {
+        let conn = self.conn()?;
         let now = now_secs();
         conn.execute(
-            "UPDATE queue_items SET status = 'Completed', updated_at = ?1
+            "UPDATE queue_items SET status = 'Completed', last_error = NULL, updated_at = ?1
              WHERE id IN (
                  SELECT qi.id FROM queue_items qi
                  JOIN queues q ON q.id = qi.queue_id
@@ -1996,7 +2197,11 @@ fn execution_mode_requires_push(mode: &str) -> bool {
 }
 
 /// Get or create the default queue for a repository, within an existing transaction.
-fn get_or_create_queue_in_tx(tx: &rusqlite::Transaction, repository_id: i64, target_branch: &str) -> rusqlite::Result<i64> {
+fn get_or_create_queue_in_tx(
+    tx: &rusqlite::Transaction,
+    repository_id: i64,
+    target_branch: &str,
+) -> rusqlite::Result<i64> {
     if let Ok(id) = tx.query_row(
         "SELECT id FROM queues WHERE repository_id = ?1",
         [repository_id],
@@ -2048,7 +2253,7 @@ fn migrate_v2(conn: &Connection) -> rusqlite::Result<()> {
 
     // 2. Unique index on commit_templates(name) — prevents duplicate template names.
     conn.execute_batch(
-        "CREATE UNIQUE INDEX IF NOT EXISTS idx_templates_name ON commit_templates(name);"
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_templates_name ON commit_templates(name);",
     )?;
 
     // 3. Clean up existing duplicate file assignments across different items
@@ -2067,7 +2272,7 @@ fn migrate_v2(conn: &Connection) -> rusqlite::Result<()> {
          )
          AND queue_item_id IN (
              SELECT qi.id FROM queue_items qi WHERE qi.status IN ('Draft', 'Scheduled')
-         );"
+         );",
     )?;
 
     // 4. Clean up duplicate template names — keep the lowest-id template for each name.
@@ -2075,7 +2280,7 @@ fn migrate_v2(conn: &Connection) -> rusqlite::Result<()> {
         "DELETE FROM commit_templates
          WHERE id NOT IN (
              SELECT MIN(id) FROM commit_templates GROUP BY name
-         );"
+         );",
     )?;
 
     Ok(())
@@ -2083,9 +2288,7 @@ fn migrate_v2(conn: &Connection) -> rusqlite::Result<()> {
 
 /// V3 migration: add pre_commit_head for crash recovery.
 fn migrate_v3(conn: &Connection) -> rusqlite::Result<()> {
-    conn.execute_batch(
-        "ALTER TABLE queue_items ADD COLUMN pre_commit_head TEXT;"
-    )?;
+    conn.execute_batch("ALTER TABLE queue_items ADD COLUMN pre_commit_head TEXT;")?;
     Ok(())
 }
 
@@ -2178,8 +2381,13 @@ mod tests {
         let db = mem();
         let conn = db.0.lock().unwrap();
         for t in [
-            "repositories", "queues", "queue_items", "queue_item_files",
-            "commit_templates", "activity_events", "settings",
+            "repositories",
+            "queues",
+            "queue_items",
+            "queue_item_files",
+            "commit_templates",
+            "activity_events",
+            "settings",
         ] {
             let n: i64 = conn
                 .query_row(
@@ -2241,15 +2449,26 @@ mod tests {
         assert_eq!(items[0].status, "Draft");
         assert_eq!(items[0].files.len(), 2);
         // Files returned with preserved change type + original path.
-        let renamed = items[0].files.iter().find(|f| f.path == "b/old.rs").unwrap();
+        let renamed = items[0]
+            .files
+            .iter()
+            .find(|f| f.path == "b/old.rs")
+            .unwrap();
         assert_eq!(renamed.change_type, "renamed");
         assert_eq!(renamed.original_path.as_deref(), Some("b/new.rs"));
 
         // Default-queue reuse: a second item lands in the same queue, not a new one.
         let id2 = db
             .create_queue_item(
-              repo.id, "main", "Group2", "fix: b",
-              &[crate::db::QueueItemFile { path: "c.rs".into(), original_path: None, change_type: "untracked".into() }],
+                repo.id,
+                "main",
+                "Group2",
+                "fix: b",
+                &[crate::db::QueueItemFile {
+                    path: "c.rs".into(),
+                    original_path: None,
+                    change_type: "untracked".into(),
+                }],
             )
             .unwrap();
         let items2 = db.list_queue_items(repo.id).unwrap();
@@ -2257,9 +2476,13 @@ mod tests {
         assert_eq!(items2[0].queue_id, items2[1].queue_id);
 
         // Update message + remove.
-        db.update_queue_item(id, "Renamed", "feat: renamed").unwrap();
+        db.update_queue_item(id, "Renamed", "feat: renamed")
+            .unwrap();
         let updated = db.list_queue_items(repo.id).unwrap();
-        assert_eq!(updated.iter().find(|i| i.id == id).unwrap().commit_message, "feat: renamed");
+        assert_eq!(
+            updated.iter().find(|i| i.id == id).unwrap().commit_message,
+            "feat: renamed"
+        );
         db.remove_queue_item(id2).unwrap();
         assert_eq!(db.list_queue_items(repo.id).unwrap().len(), 1);
     }
@@ -2270,7 +2493,8 @@ mod tests {
         let before = db.list_templates().unwrap();
         assert_eq!(before.len(), 5);
 
-        db.create_template("custom: {stem}", "custom: {stem}").unwrap();
+        db.create_template("custom: {stem}", "custom: {stem}")
+            .unwrap();
         let after = db.list_templates().unwrap();
         assert_eq!(after.len(), 6);
         assert!(after.iter().any(|t| t.name == "custom: {stem}"));
@@ -2286,7 +2510,12 @@ mod tests {
         let db = mem();
         db.create_template("my tpl", "feat: {stem}").unwrap();
         db.update_template("my tpl", "fix: {stem}").unwrap();
-        let t = db.list_templates().unwrap().into_iter().find(|t| t.name == "my tpl").unwrap();
+        let t = db
+            .list_templates()
+            .unwrap()
+            .into_iter()
+            .find(|t| t.name == "my tpl")
+            .unwrap();
         assert_eq!(t.template, "fix: {stem}");
 
         let new_name = db.duplicate_template("my tpl").unwrap();
@@ -2313,29 +2542,51 @@ mod tests {
     fn file_ownership_rejects_cross_group_duplicate() {
         let db = mem();
         let repo = db.add_repository("/tmp/repo3", "repo3").unwrap();
-        let files1 = vec![QueueItemFile { path: "a.rs".into(), original_path: None, change_type: "modified".into() }];
-        let files2 = vec![QueueItemFile { path: "a.rs".into(), original_path: None, change_type: "modified".into() }];
+        let files1 = vec![QueueItemFile {
+            path: "a.rs".into(),
+            original_path: None,
+            change_type: "modified".into(),
+        }];
+        let files2 = vec![QueueItemFile {
+            path: "a.rs".into(),
+            original_path: None,
+            change_type: "modified".into(),
+        }];
 
-        db.create_queue_item(repo.id, "main", "g1", "msg1", &files1).unwrap();
+        db.create_queue_item(repo.id, "main", "g1", "msg1", &files1)
+            .unwrap();
         let result = db.create_queue_item(repo.id, "main", "g2", "msg2", &files2);
         assert!(result.is_err(), "should reject duplicate file ownership");
         let err = result.unwrap_err().to_string();
-        assert!(err.contains("a.rs"), "error should mention the conflicting path");
+        assert!(
+            err.contains("a.rs"),
+            "error should mention the conflicting path"
+        );
     }
 
     #[test]
     fn file_ownership_allows_after_deletion() {
         let db = mem();
         let repo = db.add_repository("/tmp/repo3", "repo3").unwrap();
-        let files = vec![QueueItemFile { path: "a.rs".into(), original_path: None, change_type: "modified".into() }];
+        let files = vec![QueueItemFile {
+            path: "a.rs".into(),
+            original_path: None,
+            change_type: "modified".into(),
+        }];
 
-        let id = db.create_queue_item(repo.id, "main", "g1", "msg1", &files).unwrap();
+        let id = db
+            .create_queue_item(repo.id, "main", "g1", "msg1", &files)
+            .unwrap();
         // Can't create another with same file.
-        assert!(db.create_queue_item(repo.id, "main", "g2", "msg2", &files).is_err());
+        assert!(db
+            .create_queue_item(repo.id, "main", "g2", "msg2", &files)
+            .is_err());
         // Delete the first — file is released.
         db.remove_queue_item(id).unwrap();
         // Now it works.
-        let id2 = db.create_queue_item(repo.id, "main", "g2", "msg2", &files).unwrap();
+        let id2 = db
+            .create_queue_item(repo.id, "main", "g2", "msg2", &files)
+            .unwrap();
         assert!(id2 > 0);
     }
 
@@ -2344,12 +2595,26 @@ mod tests {
         let db = mem();
         let repo = db.add_repository("/tmp/repo3", "repo3").unwrap();
         let files = vec![
-            QueueItemFile { path: "a.rs".into(), original_path: None, change_type: "modified".into() },
-            QueueItemFile { path: "a.rs".into(), original_path: None, change_type: "modified".into() },
+            QueueItemFile {
+                path: "a.rs".into(),
+                original_path: None,
+                change_type: "modified".into(),
+            },
+            QueueItemFile {
+                path: "a.rs".into(),
+                original_path: None,
+                change_type: "modified".into(),
+            },
         ];
-        let id = db.create_queue_item(repo.id, "main", "g1", "msg1", &files).unwrap();
+        let id = db
+            .create_queue_item(repo.id, "main", "g1", "msg1", &files)
+            .unwrap();
         let item = db.get_queue_item(id).unwrap();
-        assert_eq!(item.files.len(), 1, "duplicate paths within group should be deduplicated");
+        assert_eq!(
+            item.files.len(),
+            1,
+            "duplicate paths within group should be deduplicated"
+        );
     }
 
     #[test]
@@ -2357,11 +2622,37 @@ mod tests {
         let db = mem();
         let repo = db.add_repository("/tmp/repo4", "repo4").unwrap();
         let items = vec![
-            BatchItem { title: "g1".into(), commit_message: "feat: a".into(), files: vec![QueueItemFile { path: "a.rs".into(), original_path: None, change_type: "modified".into() }] },
-            BatchItem { title: "g2".into(), commit_message: "feat: b".into(), files: vec![QueueItemFile { path: "b.rs".into(), original_path: None, change_type: "modified".into() }] },
-            BatchItem { title: "g3".into(), commit_message: "feat: c".into(), files: vec![QueueItemFile { path: "c.rs".into(), original_path: None, change_type: "untracked".into() }] },
+            BatchItem {
+                title: "g1".into(),
+                commit_message: "feat: a".into(),
+                files: vec![QueueItemFile {
+                    path: "a.rs".into(),
+                    original_path: None,
+                    change_type: "modified".into(),
+                }],
+            },
+            BatchItem {
+                title: "g2".into(),
+                commit_message: "feat: b".into(),
+                files: vec![QueueItemFile {
+                    path: "b.rs".into(),
+                    original_path: None,
+                    change_type: "modified".into(),
+                }],
+            },
+            BatchItem {
+                title: "g3".into(),
+                commit_message: "feat: c".into(),
+                files: vec![QueueItemFile {
+                    path: "c.rs".into(),
+                    original_path: None,
+                    change_type: "untracked".into(),
+                }],
+            },
         ];
-        let result = db.batch_create_queue_items(repo.id, "main", &items).unwrap();
+        let result = db
+            .batch_create_queue_items(repo.id, "main", &items)
+            .unwrap();
         assert_eq!(result.count, 3);
         assert_eq!(result.created_ids.len(), 3);
 
@@ -2378,11 +2669,38 @@ mod tests {
         let db = mem();
         let repo = db.add_repository("/tmp/repo4", "repo4").unwrap();
         // Pre-existing draft owns a.rs.
-        db.create_queue_item(repo.id, "main", "existing", "msg", &[QueueItemFile { path: "a.rs".into(), original_path: None, change_type: "modified".into() }]).unwrap();
+        db.create_queue_item(
+            repo.id,
+            "main",
+            "existing",
+            "msg",
+            &[QueueItemFile {
+                path: "a.rs".into(),
+                original_path: None,
+                change_type: "modified".into(),
+            }],
+        )
+        .unwrap();
 
         let items = vec![
-            BatchItem { title: "g1".into(), commit_message: "feat: a".into(), files: vec![QueueItemFile { path: "a.rs".into(), original_path: None, change_type: "modified".into() }] },
-            BatchItem { title: "g2".into(), commit_message: "feat: b".into(), files: vec![QueueItemFile { path: "b.rs".into(), original_path: None, change_type: "modified".into() }] },
+            BatchItem {
+                title: "g1".into(),
+                commit_message: "feat: a".into(),
+                files: vec![QueueItemFile {
+                    path: "a.rs".into(),
+                    original_path: None,
+                    change_type: "modified".into(),
+                }],
+            },
+            BatchItem {
+                title: "g2".into(),
+                commit_message: "feat: b".into(),
+                files: vec![QueueItemFile {
+                    path: "b.rs".into(),
+                    original_path: None,
+                    change_type: "modified".into(),
+                }],
+            },
         ];
         let result = db.batch_create_queue_items(repo.id, "main", &items);
         assert!(result.is_err());
@@ -2395,8 +2713,24 @@ mod tests {
         let db = mem();
         let repo = db.add_repository("/tmp/repo4", "repo4").unwrap();
         let items = vec![
-            BatchItem { title: "g1".into(), commit_message: "feat: a".into(), files: vec![QueueItemFile { path: "a.rs".into(), original_path: None, change_type: "modified".into() }] },
-            BatchItem { title: "g2".into(), commit_message: "feat: a2".into(), files: vec![QueueItemFile { path: "a.rs".into(), original_path: None, change_type: "modified".into() }] },
+            BatchItem {
+                title: "g1".into(),
+                commit_message: "feat: a".into(),
+                files: vec![QueueItemFile {
+                    path: "a.rs".into(),
+                    original_path: None,
+                    change_type: "modified".into(),
+                }],
+            },
+            BatchItem {
+                title: "g2".into(),
+                commit_message: "feat: a2".into(),
+                files: vec![QueueItemFile {
+                    path: "a.rs".into(),
+                    original_path: None,
+                    change_type: "modified".into(),
+                }],
+            },
         ];
         let result = db.batch_create_queue_items(repo.id, "main", &items);
         assert!(result.is_err());
@@ -2416,16 +2750,46 @@ mod tests {
     fn update_queue_item_full_edit_files() {
         let db = mem();
         let repo = db.add_repository("/tmp/repo5", "repo5").unwrap();
-        let id = db.create_queue_item(repo.id, "main", "g", "msg", &[
-            QueueItemFile { path: "a.rs".into(), original_path: None, change_type: "modified".into() },
-            QueueItemFile { path: "b.rs".into(), original_path: None, change_type: "modified".into() },
-        ]).unwrap();
+        let id = db
+            .create_queue_item(
+                repo.id,
+                "main",
+                "g",
+                "msg",
+                &[
+                    QueueItemFile {
+                        path: "a.rs".into(),
+                        original_path: None,
+                        change_type: "modified".into(),
+                    },
+                    QueueItemFile {
+                        path: "b.rs".into(),
+                        original_path: None,
+                        change_type: "modified".into(),
+                    },
+                ],
+            )
+            .unwrap();
 
         // Remove b.rs, add c.rs.
-        db.update_queue_item_full(id, "new msg", "main", &[
-            QueueItemFile { path: "a.rs".into(), original_path: None, change_type: "modified".into() },
-            QueueItemFile { path: "c.rs".into(), original_path: None, change_type: "untracked".into() },
-        ]).unwrap();
+        db.update_queue_item_full(
+            id,
+            "new msg",
+            "main",
+            &[
+                QueueItemFile {
+                    path: "a.rs".into(),
+                    original_path: None,
+                    change_type: "modified".into(),
+                },
+                QueueItemFile {
+                    path: "c.rs".into(),
+                    original_path: None,
+                    change_type: "untracked".into(),
+                },
+            ],
+        )
+        .unwrap();
 
         let item = db.get_queue_item(id).unwrap();
         assert_eq!(item.commit_message, "new msg");
@@ -2435,9 +2799,19 @@ mod tests {
         assert!(!item.files.iter().any(|f| f.path == "b.rs"));
 
         // b.rs is now available for other drafts.
-        let id2 = db.create_queue_item(repo.id, "main", "g2", "msg2", &[
-            QueueItemFile { path: "b.rs".into(), original_path: None, change_type: "modified".into() },
-        ]).unwrap();
+        let id2 = db
+            .create_queue_item(
+                repo.id,
+                "main",
+                "g2",
+                "msg2",
+                &[QueueItemFile {
+                    path: "b.rs".into(),
+                    original_path: None,
+                    change_type: "modified".into(),
+                }],
+            )
+            .unwrap();
         assert!(id2 > 0);
     }
 
@@ -2445,18 +2819,51 @@ mod tests {
     fn update_queue_item_full_rejects_owned_file() {
         let db = mem();
         let repo = db.add_repository("/tmp/repo5", "repo5").unwrap();
-        let _id1 = db.create_queue_item(repo.id, "main", "g1", "msg1", &[
-            QueueItemFile { path: "a.rs".into(), original_path: None, change_type: "modified".into() },
-        ]).unwrap();
-        let id2 = db.create_queue_item(repo.id, "main", "g2", "msg2", &[
-            QueueItemFile { path: "b.rs".into(), original_path: None, change_type: "modified".into() },
-        ]).unwrap();
+        let _id1 = db
+            .create_queue_item(
+                repo.id,
+                "main",
+                "g1",
+                "msg1",
+                &[QueueItemFile {
+                    path: "a.rs".into(),
+                    original_path: None,
+                    change_type: "modified".into(),
+                }],
+            )
+            .unwrap();
+        let id2 = db
+            .create_queue_item(
+                repo.id,
+                "main",
+                "g2",
+                "msg2",
+                &[QueueItemFile {
+                    path: "b.rs".into(),
+                    original_path: None,
+                    change_type: "modified".into(),
+                }],
+            )
+            .unwrap();
 
         // Try to add a.rs (owned by id1) to id2.
-        let result = db.update_queue_item_full(id2, "msg2", "main", &[
-            QueueItemFile { path: "b.rs".into(), original_path: None, change_type: "modified".into() },
-            QueueItemFile { path: "a.rs".into(), original_path: None, change_type: "modified".into() },
-        ]);
+        let result = db.update_queue_item_full(
+            id2,
+            "msg2",
+            "main",
+            &[
+                QueueItemFile {
+                    path: "b.rs".into(),
+                    original_path: None,
+                    change_type: "modified".into(),
+                },
+                QueueItemFile {
+                    path: "a.rs".into(),
+                    original_path: None,
+                    change_type: "modified".into(),
+                },
+            ],
+        );
         assert!(result.is_err());
         assert!(result.unwrap_err().to_string().contains("a.rs"));
     }
@@ -2465,9 +2872,19 @@ mod tests {
     fn update_queue_item_full_rejects_empty_files() {
         let db = mem();
         let repo = db.add_repository("/tmp/repo5", "repo5").unwrap();
-        let id = db.create_queue_item(repo.id, "main", "g", "msg", &[
-            QueueItemFile { path: "a.rs".into(), original_path: None, change_type: "modified".into() },
-        ]).unwrap();
+        let id = db
+            .create_queue_item(
+                repo.id,
+                "main",
+                "g",
+                "msg",
+                &[QueueItemFile {
+                    path: "a.rs".into(),
+                    original_path: None,
+                    change_type: "modified".into(),
+                }],
+            )
+            .unwrap();
 
         let result = db.update_queue_item_full(id, "msg", "main", &[]);
         assert!(result.is_err());
@@ -2487,7 +2904,13 @@ mod tests {
                 change_type: "modified".into(),
             }];
             let id = db
-                .create_queue_item(repo.id, "main", &format!("group {p}"), &format!("feat: {p}"), &f)
+                .create_queue_item(
+                    repo.id,
+                    "main",
+                    &format!("group {p}"),
+                    &format!("feat: {p}"),
+                    &f,
+                )
                 .unwrap();
             ids.push(id);
         }
@@ -2521,7 +2944,8 @@ mod tests {
         let v: serde_json::Value = serde_json::from_str(json).unwrap();
         let repo_id: i64 = serde_json::from_value(v["repository_id"].clone()).unwrap();
         let branch: String = serde_json::from_value(v["target_branch"].clone()).unwrap();
-        let files: Vec<crate::db::QueueItemFile> = serde_json::from_value(v["files"].clone()).unwrap();
+        let files: Vec<crate::db::QueueItemFile> =
+            serde_json::from_value(v["files"].clone()).unwrap();
         let title: String = serde_json::from_value(v["title"].clone()).unwrap();
         let msg: String = serde_json::from_value(v["commit_message"].clone()).unwrap();
 
@@ -2541,12 +2965,30 @@ mod tests {
     fn assigned_files_lists_active_ownership() {
         let db = mem();
         let repo = db.add_repository("/tmp/repo6", "repo6").unwrap();
-        db.create_queue_item(repo.id, "main", "g1", "msg1", &[
-            QueueItemFile { path: "a.rs".into(), original_path: None, change_type: "modified".into() },
-        ]).unwrap();
-        db.create_queue_item(repo.id, "main", "g2", "msg2", &[
-            QueueItemFile { path: "b.rs".into(), original_path: None, change_type: "modified".into() },
-        ]).unwrap();
+        db.create_queue_item(
+            repo.id,
+            "main",
+            "g1",
+            "msg1",
+            &[QueueItemFile {
+                path: "a.rs".into(),
+                original_path: None,
+                change_type: "modified".into(),
+            }],
+        )
+        .unwrap();
+        db.create_queue_item(
+            repo.id,
+            "main",
+            "g2",
+            "msg2",
+            &[QueueItemFile {
+                path: "b.rs".into(),
+                original_path: None,
+                change_type: "modified".into(),
+            }],
+        )
+        .unwrap();
 
         let assigned = db.list_assigned_files(repo.id).unwrap();
         assert_eq!(assigned.len(), 2);
@@ -2560,9 +3002,18 @@ mod tests {
         let db = mem();
         let repo = db.add_repository("/tmp/repo7", "repo7").unwrap();
         assert_eq!(db.count_draft_items(repo.id).unwrap(), 0);
-        db.create_queue_item(repo.id, "main", "g", "msg", &[
-            QueueItemFile { path: "a.rs".into(), original_path: None, change_type: "modified".into() },
-        ]).unwrap();
+        db.create_queue_item(
+            repo.id,
+            "main",
+            "g",
+            "msg",
+            &[QueueItemFile {
+                path: "a.rs".into(),
+                original_path: None,
+                change_type: "modified".into(),
+            }],
+        )
+        .unwrap();
         assert_eq!(db.count_draft_items(repo.id).unwrap(), 1);
     }
 
@@ -2581,7 +3032,9 @@ mod tests {
                 }],
             })
             .collect();
-        let result = db.batch_create_queue_items(repo.id, "main", &items).unwrap();
+        let result = db
+            .batch_create_queue_items(repo.id, "main", &items)
+            .unwrap();
         assert_eq!(result.count, 57);
         assert_eq!(result.created_ids.len(), 57);
         let all = db.list_queue_items(repo.id).unwrap();
@@ -2597,14 +3050,35 @@ mod tests {
     fn schedule_items_basic() {
         let db = mem();
         let repo = db.add_repository("/tmp/sched1", "sched1").unwrap();
-        let id1 = db.create_queue_item(repo.id, "main", "g1", "feat: a", &[
-            QueueItemFile { path: "a.rs".into(), original_path: None, change_type: "modified".into() },
-        ]).unwrap();
-        let id2 = db.create_queue_item(repo.id, "main", "g2", "feat: b", &[
-            QueueItemFile { path: "b.rs".into(), original_path: None, change_type: "modified".into() },
-        ]).unwrap();
+        let id1 = db
+            .create_queue_item(
+                repo.id,
+                "main",
+                "g1",
+                "feat: a",
+                &[QueueItemFile {
+                    path: "a.rs".into(),
+                    original_path: None,
+                    change_type: "modified".into(),
+                }],
+            )
+            .unwrap();
+        let id2 = db
+            .create_queue_item(
+                repo.id,
+                "main",
+                "g2",
+                "feat: b",
+                &[QueueItemFile {
+                    path: "b.rs".into(),
+                    original_path: None,
+                    change_type: "modified".into(),
+                }],
+            )
+            .unwrap();
 
-        db.schedule_items(repo.id, &[(id1, 1000), (id2, 2000)]).unwrap();
+        db.schedule_items(repo.id, &[(id1, 1000), (id2, 2000)])
+            .unwrap();
 
         let items = db.list_queue_items(repo.id).unwrap();
         let s1 = items.iter().find(|i| i.id == id1).unwrap();
@@ -2619,9 +3093,19 @@ mod tests {
     fn unschedule_items_basic() {
         let db = mem();
         let repo = db.add_repository("/tmp/sched2", "sched2").unwrap();
-        let id = db.create_queue_item(repo.id, "main", "g", "feat: a", &[
-            QueueItemFile { path: "a.rs".into(), original_path: None, change_type: "modified".into() },
-        ]).unwrap();
+        let id = db
+            .create_queue_item(
+                repo.id,
+                "main",
+                "g",
+                "feat: a",
+                &[QueueItemFile {
+                    path: "a.rs".into(),
+                    original_path: None,
+                    change_type: "modified".into(),
+                }],
+            )
+            .unwrap();
 
         db.schedule_items(repo.id, &[(id, 1000)]).unwrap();
         let item = db.get_queue_item(id).unwrap();
@@ -2637,9 +3121,19 @@ mod tests {
     fn schedule_rejects_non_draft() {
         let db = mem();
         let repo = db.add_repository("/tmp/sched3", "sched3").unwrap();
-        let id = db.create_queue_item(repo.id, "main", "g", "feat: a", &[
-            QueueItemFile { path: "a.rs".into(), original_path: None, change_type: "modified".into() },
-        ]).unwrap();
+        let id = db
+            .create_queue_item(
+                repo.id,
+                "main",
+                "g",
+                "feat: a",
+                &[QueueItemFile {
+                    path: "a.rs".into(),
+                    original_path: None,
+                    change_type: "modified".into(),
+                }],
+            )
+            .unwrap();
 
         db.schedule_items(repo.id, &[(id, 1000)]).unwrap();
         // Try to schedule again — should fail because it's now Scheduled.
@@ -2652,9 +3146,19 @@ mod tests {
     fn schedule_rejects_duplicate_ids() {
         let db = mem();
         let repo = db.add_repository("/tmp/sched4", "sched4").unwrap();
-        let id = db.create_queue_item(repo.id, "main", "g", "feat: a", &[
-            QueueItemFile { path: "a.rs".into(), original_path: None, change_type: "modified".into() },
-        ]).unwrap();
+        let id = db
+            .create_queue_item(
+                repo.id,
+                "main",
+                "g",
+                "feat: a",
+                &[QueueItemFile {
+                    path: "a.rs".into(),
+                    original_path: None,
+                    change_type: "modified".into(),
+                }],
+            )
+            .unwrap();
 
         let result = db.schedule_items(repo.id, &[(id, 1000), (id, 2000)]);
         assert!(result.is_err());
@@ -2666,22 +3170,45 @@ mod tests {
         let db = mem();
         let repo1 = db.add_repository("/tmp/sched5a", "sched5a").unwrap();
         let repo2 = db.add_repository("/tmp/sched5b", "sched5b").unwrap();
-        let id = db.create_queue_item(repo1.id, "main", "g", "feat: a", &[
-            QueueItemFile { path: "a.rs".into(), original_path: None, change_type: "modified".into() },
-        ]).unwrap();
+        let id = db
+            .create_queue_item(
+                repo1.id,
+                "main",
+                "g",
+                "feat: a",
+                &[QueueItemFile {
+                    path: "a.rs".into(),
+                    original_path: None,
+                    change_type: "modified".into(),
+                }],
+            )
+            .unwrap();
 
         let result = db.schedule_items(repo2.id, &[(id, 1000)]);
         assert!(result.is_err());
-        assert!(result.unwrap_err().to_string().contains("different repository"));
+        assert!(result
+            .unwrap_err()
+            .to_string()
+            .contains("different repository"));
     }
 
     #[test]
     fn unschedule_rejects_non_scheduled() {
         let db = mem();
         let repo = db.add_repository("/tmp/sched6", "sched6").unwrap();
-        let id = db.create_queue_item(repo.id, "main", "g", "feat: a", &[
-            QueueItemFile { path: "a.rs".into(), original_path: None, change_type: "modified".into() },
-        ]).unwrap();
+        let id = db
+            .create_queue_item(
+                repo.id,
+                "main",
+                "g",
+                "feat: a",
+                &[QueueItemFile {
+                    path: "a.rs".into(),
+                    original_path: None,
+                    change_type: "modified".into(),
+                }],
+            )
+            .unwrap();
 
         // Item is Draft, not Scheduled.
         let result = db.unschedule_items(&[id]);
@@ -2693,17 +3220,48 @@ mod tests {
     fn list_scheduled_items_in_range() {
         let db = mem();
         let repo = db.add_repository("/tmp/sched7", "sched7").unwrap();
-        let id1 = db.create_queue_item(repo.id, "main", "g1", "feat: a", &[
-            QueueItemFile { path: "a.rs".into(), original_path: None, change_type: "modified".into() },
-        ]).unwrap();
-        let id2 = db.create_queue_item(repo.id, "main", "g2", "feat: b", &[
-            QueueItemFile { path: "b.rs".into(), original_path: None, change_type: "modified".into() },
-        ]).unwrap();
-        let _id3 = db.create_queue_item(repo.id, "main", "g3", "feat: c", &[
-            QueueItemFile { path: "c.rs".into(), original_path: None, change_type: "modified".into() },
-        ]).unwrap();
+        let id1 = db
+            .create_queue_item(
+                repo.id,
+                "main",
+                "g1",
+                "feat: a",
+                &[QueueItemFile {
+                    path: "a.rs".into(),
+                    original_path: None,
+                    change_type: "modified".into(),
+                }],
+            )
+            .unwrap();
+        let id2 = db
+            .create_queue_item(
+                repo.id,
+                "main",
+                "g2",
+                "feat: b",
+                &[QueueItemFile {
+                    path: "b.rs".into(),
+                    original_path: None,
+                    change_type: "modified".into(),
+                }],
+            )
+            .unwrap();
+        let _id3 = db
+            .create_queue_item(
+                repo.id,
+                "main",
+                "g3",
+                "feat: c",
+                &[QueueItemFile {
+                    path: "c.rs".into(),
+                    original_path: None,
+                    change_type: "modified".into(),
+                }],
+            )
+            .unwrap();
 
-        db.schedule_items(repo.id, &[(id1, 1000), (id2, 2000)]).unwrap();
+        db.schedule_items(repo.id, &[(id1, 1000), (id2, 2000)])
+            .unwrap();
 
         // Range [0, 1500) should find only id1.
         let items = db.list_scheduled_items(repo.id, 0, 1500).unwrap();
@@ -2723,12 +3281,32 @@ mod tests {
         let db = mem();
         let repo1 = db.add_repository("/tmp/sched8a", "sched8a").unwrap();
         let repo2 = db.add_repository("/tmp/sched8b", "sched8b").unwrap();
-        let id1 = db.create_queue_item(repo1.id, "main", "g1", "feat: a", &[
-            QueueItemFile { path: "a.rs".into(), original_path: None, change_type: "modified".into() },
-        ]).unwrap();
-        let id2 = db.create_queue_item(repo2.id, "main", "g2", "feat: b", &[
-            QueueItemFile { path: "b.rs".into(), original_path: None, change_type: "modified".into() },
-        ]).unwrap();
+        let id1 = db
+            .create_queue_item(
+                repo1.id,
+                "main",
+                "g1",
+                "feat: a",
+                &[QueueItemFile {
+                    path: "a.rs".into(),
+                    original_path: None,
+                    change_type: "modified".into(),
+                }],
+            )
+            .unwrap();
+        let id2 = db
+            .create_queue_item(
+                repo2.id,
+                "main",
+                "g2",
+                "feat: b",
+                &[QueueItemFile {
+                    path: "b.rs".into(),
+                    original_path: None,
+                    change_type: "modified".into(),
+                }],
+            )
+            .unwrap();
 
         db.schedule_items(repo1.id, &[(id1, 1000)]).unwrap();
         db.schedule_items(repo2.id, &[(id2, 2000)]).unwrap();
@@ -2741,10 +3319,26 @@ mod tests {
     fn schedule_preserves_message_and_files() {
         let db = mem();
         let repo = db.add_repository("/tmp/sched9", "sched9").unwrap();
-        let id = db.create_queue_item(repo.id, "main", "g", "feat: add module", &[
-            QueueItemFile { path: "a.rs".into(), original_path: None, change_type: "modified".into() },
-            QueueItemFile { path: "b.rs".into(), original_path: Some("b_old.rs".into()), change_type: "renamed".into() },
-        ]).unwrap();
+        let id = db
+            .create_queue_item(
+                repo.id,
+                "main",
+                "g",
+                "feat: add module",
+                &[
+                    QueueItemFile {
+                        path: "a.rs".into(),
+                        original_path: None,
+                        change_type: "modified".into(),
+                    },
+                    QueueItemFile {
+                        path: "b.rs".into(),
+                        original_path: Some("b_old.rs".into()),
+                        change_type: "renamed".into(),
+                    },
+                ],
+            )
+            .unwrap();
 
         db.schedule_items(repo.id, &[(id, 5000)]).unwrap();
 
@@ -2753,7 +3347,10 @@ mod tests {
         assert_eq!(item.target_branch, "main");
         assert_eq!(item.files.len(), 2);
         assert!(item.files.iter().any(|f| f.path == "a.rs"));
-        assert!(item.files.iter().any(|f| f.path == "b.rs" && f.original_path.as_deref() == Some("b_old.rs")));
+        assert!(item
+            .files
+            .iter()
+            .any(|f| f.path == "b.rs" && f.original_path.as_deref() == Some("b_old.rs")));
     }
 
     #[test]
@@ -2773,12 +3370,32 @@ mod tests {
     fn schedule_atomicity() {
         let db = mem();
         let repo = db.add_repository("/tmp/sched11", "sched11").unwrap();
-        let id1 = db.create_queue_item(repo.id, "main", "g1", "feat: a", &[
-            QueueItemFile { path: "a.rs".into(), original_path: None, change_type: "modified".into() },
-        ]).unwrap();
-        let id2 = db.create_queue_item(repo.id, "main", "g2", "feat: b", &[
-            QueueItemFile { path: "b.rs".into(), original_path: None, change_type: "modified".into() },
-        ]).unwrap();
+        let id1 = db
+            .create_queue_item(
+                repo.id,
+                "main",
+                "g1",
+                "feat: a",
+                &[QueueItemFile {
+                    path: "a.rs".into(),
+                    original_path: None,
+                    change_type: "modified".into(),
+                }],
+            )
+            .unwrap();
+        let id2 = db
+            .create_queue_item(
+                repo.id,
+                "main",
+                "g2",
+                "feat: b",
+                &[QueueItemFile {
+                    path: "b.rs".into(),
+                    original_path: None,
+                    change_type: "modified".into(),
+                }],
+            )
+            .unwrap();
 
         // Schedule id1 first so it becomes Scheduled.
         db.schedule_items(repo.id, &[(id1, 1000)]).unwrap();
@@ -2809,8 +3426,17 @@ mod tests {
         ));
         std::fs::create_dir_all(&dir).unwrap();
         let git = |args: &[&str]| {
-            let s = Command::new("git").current_dir(&dir).args(args).output().unwrap();
-            assert!(s.status.success(), "git {:?}: {}", args, String::from_utf8_lossy(&s.stderr));
+            let s = Command::new("git")
+                .current_dir(&dir)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(
+                s.status.success(),
+                "git {:?}: {}",
+                args,
+                String::from_utf8_lossy(&s.stderr)
+            );
         };
         git(&["init", "-b", "main"]);
         git(&["config", "user.name", "Tester"]);
@@ -2830,18 +3456,32 @@ mod tests {
 
         // Create a file and a draft for it.
         std::fs::write(repo.join("a.rs"), "fn a(){}\n").unwrap();
-        let id = db.create_queue_item(r.id, "main", "g", "feat: a", &[
-            QueueItemFile { path: "a.rs".into(), original_path: None, change_type: "modified".into() },
-        ]).unwrap();
+        let id = db
+            .create_queue_item(
+                r.id,
+                "main",
+                "g",
+                "feat: a",
+                &[QueueItemFile {
+                    path: "a.rs".into(),
+                    original_path: None,
+                    change_type: "modified".into(),
+                }],
+            )
+            .unwrap();
 
         // Schedule with fingerprints.
-        db.schedule_items_with_fingerprints(r.id, &[(id, 1000)], repo.to_str().unwrap()).unwrap();
+        db.schedule_items_with_fingerprints(r.id, &[(id, 1000)], repo.to_str().unwrap())
+            .unwrap();
 
         // Verify fingerprints were captured.
         let fps = db.get_item_fingerprints(id).unwrap();
         assert_eq!(fps.len(), 1);
         assert!(fps[0].is_some(), "fingerprint should be captured");
-        assert!(fps[0].as_ref().unwrap().starts_with("v1:"), "fingerprint should be structured");
+        assert!(
+            fps[0].as_ref().unwrap().starts_with("v1:"),
+            "fingerprint should be structured"
+        );
 
         // Verify item is Scheduled.
         let item = db.get_queue_item(id).unwrap();
@@ -2859,14 +3499,25 @@ mod tests {
         for i in 0..57 {
             let path = format!("file{i:03}.json");
             std::fs::write(repo.join(&path), format!("content {i}")).unwrap();
-            let id = db.create_queue_item(r.id, "main", &format!("g{i}"), &format!("feat: {i}"), &[
-                QueueItemFile { path: path.clone(), original_path: None, change_type: "untracked".into() },
-            ]).unwrap();
+            let id = db
+                .create_queue_item(
+                    r.id,
+                    "main",
+                    &format!("g{i}"),
+                    &format!("feat: {i}"),
+                    &[QueueItemFile {
+                        path: path.clone(),
+                        original_path: None,
+                        change_type: "untracked".into(),
+                    }],
+                )
+                .unwrap();
             ids.push(id);
             assignments.push((id, 1000 + i as i64));
         }
 
-        db.schedule_items_with_fingerprints(r.id, &assignments, repo.to_str().unwrap()).unwrap();
+        db.schedule_items_with_fingerprints(r.id, &assignments, repo.to_str().unwrap())
+            .unwrap();
 
         // Verify all 57 items have fingerprints.
         for &id in &ids {
@@ -2888,17 +3539,41 @@ mod tests {
         let r = db.add_repository(repo.to_str().unwrap(), "repo").unwrap();
 
         std::fs::write(repo.join("a.rs"), "fn a(){}\n").unwrap();
-        let id1 = db.create_queue_item(r.id, "main", "g1", "feat: a", &[
-            QueueItemFile { path: "a.rs".into(), original_path: None, change_type: "modified".into() },
-        ]).unwrap();
+        let id1 = db
+            .create_queue_item(
+                r.id,
+                "main",
+                "g1",
+                "feat: a",
+                &[QueueItemFile {
+                    path: "a.rs".into(),
+                    original_path: None,
+                    change_type: "modified".into(),
+                }],
+            )
+            .unwrap();
         // This file exists so it will succeed, while the directory path makes
         // `git hash-object` fail deterministically during capture.
         std::fs::create_dir(repo.join("bad-dir")).unwrap();
-        let id2 = db.create_queue_item(r.id, "main", "g2", "feat: b", &[
-            QueueItemFile { path: "bad-dir".into(), original_path: None, change_type: "modified".into() },
-        ]).unwrap();
+        let id2 = db
+            .create_queue_item(
+                r.id,
+                "main",
+                "g2",
+                "feat: b",
+                &[QueueItemFile {
+                    path: "bad-dir".into(),
+                    original_path: None,
+                    change_type: "modified".into(),
+                }],
+            )
+            .unwrap();
 
-        let result = db.schedule_items_with_fingerprints(r.id, &[(id1, 1000), (id2, 2000)], repo.to_str().unwrap());
+        let result = db.schedule_items_with_fingerprints(
+            r.id,
+            &[(id1, 1000), (id2, 2000)],
+            repo.to_str().unwrap(),
+        );
         assert!(result.is_err());
 
         // Both should still be Draft.
@@ -2906,8 +3581,16 @@ mod tests {
         assert_eq!(item1.status, "Draft");
         let item2 = db.get_queue_item(id2).unwrap();
         assert_eq!(item2.status, "Draft");
-        assert!(db.get_item_fingerprints(id1).unwrap().iter().all(|f| f.is_none()));
-        assert!(db.get_item_fingerprints(id2).unwrap().iter().all(|f| f.is_none()));
+        assert!(db
+            .get_item_fingerprints(id1)
+            .unwrap()
+            .iter()
+            .all(|f| f.is_none()));
+        assert!(db
+            .get_item_fingerprints(id2)
+            .unwrap()
+            .iter()
+            .all(|f| f.is_none()));
     }
 
     #[test]
@@ -2917,11 +3600,22 @@ mod tests {
         let r = db.add_repository(repo.to_str().unwrap(), "repo").unwrap();
 
         std::fs::write(repo.join("a.rs"), "fn a(){}\n").unwrap();
-        let id = db.create_queue_item(r.id, "main", "g", "feat: a", &[
-            QueueItemFile { path: "a.rs".into(), original_path: None, change_type: "modified".into() },
-        ]).unwrap();
+        let id = db
+            .create_queue_item(
+                r.id,
+                "main",
+                "g",
+                "feat: a",
+                &[QueueItemFile {
+                    path: "a.rs".into(),
+                    original_path: None,
+                    change_type: "modified".into(),
+                }],
+            )
+            .unwrap();
 
-        db.schedule_items_with_fingerprints(r.id, &[(id, 1000)], repo.to_str().unwrap()).unwrap();
+        db.schedule_items_with_fingerprints(r.id, &[(id, 1000)], repo.to_str().unwrap())
+            .unwrap();
         let fp_before = db.get_item_fingerprints(id).unwrap();
 
         // Reschedule to different time.
@@ -2939,20 +3633,37 @@ mod tests {
         let r = db.add_repository(repo.to_str().unwrap(), "repo").unwrap();
 
         std::fs::write(repo.join("a.rs"), "fn a(){}\n").unwrap();
-        let id = db.create_queue_item(r.id, "main", "g", "feat: a", &[
-            QueueItemFile { path: "a.rs".into(), original_path: None, change_type: "modified".into() },
-        ]).unwrap();
+        let id = db
+            .create_queue_item(
+                r.id,
+                "main",
+                "g",
+                "feat: a",
+                &[QueueItemFile {
+                    path: "a.rs".into(),
+                    original_path: None,
+                    change_type: "modified".into(),
+                }],
+            )
+            .unwrap();
 
-        db.schedule_items_with_fingerprints(r.id, &[(id, 1000)], repo.to_str().unwrap()).unwrap();
+        db.schedule_items_with_fingerprints(r.id, &[(id, 1000)], repo.to_str().unwrap())
+            .unwrap();
         let fps = db.get_item_fingerprints(id).unwrap();
-        assert!(fps[0].is_some(), "fingerprint should exist after scheduling");
+        assert!(
+            fps[0].is_some(),
+            "fingerprint should exist after scheduling"
+        );
 
         // Return to Draft.
         db.unschedule_items(&[id]).unwrap();
 
         // Fingerprints should be cleared.
         let fps_after = db.get_item_fingerprints(id).unwrap();
-        assert!(fps_after.iter().all(|f| f.is_none()), "fingerprints should be cleared after unschedule");
+        assert!(
+            fps_after.iter().all(|f| f.is_none()),
+            "fingerprints should be cleared after unschedule"
+        );
 
         // Status should be Draft.
         let item = db.get_queue_item(id).unwrap();
@@ -2967,11 +3678,22 @@ mod tests {
         let r = db.add_repository(repo.to_str().unwrap(), "repo").unwrap();
 
         std::fs::write(repo.join("a.rs"), "fn a(){}\n").unwrap();
-        let id = db.create_queue_item(r.id, "main", "g", "feat: a", &[
-            QueueItemFile { path: "a.rs".into(), original_path: None, change_type: "modified".into() },
-        ]).unwrap();
+        let id = db
+            .create_queue_item(
+                r.id,
+                "main",
+                "g",
+                "feat: a",
+                &[QueueItemFile {
+                    path: "a.rs".into(),
+                    original_path: None,
+                    change_type: "modified".into(),
+                }],
+            )
+            .unwrap();
 
-        db.schedule_items_with_fingerprints(r.id, &[(id, 1000)], repo.to_str().unwrap()).unwrap();
+        db.schedule_items_with_fingerprints(r.id, &[(id, 1000)], repo.to_str().unwrap())
+            .unwrap();
 
         // Mutate the file AFTER scheduling.
         std::fs::write(repo.join("a.rs"), "fn a() { MUTATED }\n").unwrap();
@@ -2979,13 +3701,14 @@ mod tests {
         // Validate fingerprints — should detect mismatch.
         let fps = db.get_item_fingerprints(id).unwrap();
         let file_details = db.get_item_file_details(id).unwrap();
-        let file_for_fp: Vec<gitoutbox_core::git::FileForFingerprint> = file_details.iter().map(|f| {
-            gitoutbox_core::git::FileForFingerprint {
+        let file_for_fp: Vec<gitoutbox_core::git::FileForFingerprint> = file_details
+            .iter()
+            .map(|f| gitoutbox_core::git::FileForFingerprint {
                 path: f.path.clone(),
                 change_type: f.change_type.clone(),
                 original_path: f.original_path.clone(),
-            }
-        }).collect();
+            })
+            .collect();
         let result = gitoutbox_core::executor::validate_fingerprints(&repo, &file_for_fp, &fps);
         assert!(result.is_err(), "fingerprint should detect mutation");
     }
@@ -3009,9 +3732,19 @@ mod tests {
     fn reconcile_running_with_hash_marks_completed() {
         let db = mem();
         let r = db.add_repository("/tmp/reconcile1", "repo").unwrap();
-        let id = db.create_queue_item(r.id, "main", "g", "msg", &[
-            QueueItemFile { path: "a.rs".into(), original_path: None, change_type: "modified".into() },
-        ]).unwrap();
+        let id = db
+            .create_queue_item(
+                r.id,
+                "main",
+                "g",
+                "msg",
+                &[QueueItemFile {
+                    path: "a.rs".into(),
+                    original_path: None,
+                    change_type: "modified".into(),
+                }],
+            )
+            .unwrap();
 
         // Simulate: schedule, begin execution, persist hash.
         db.schedule_items(r.id, &[(id, 1000)]).unwrap();
@@ -3020,15 +3753,29 @@ mod tests {
 
         // Already Completed — reconcile should not change it.
         // Actually let me test Running + hash.
-        let id2 = db.create_queue_item(r.id, "main", "g2", "msg2", &[
-            QueueItemFile { path: "b.rs".into(), original_path: None, change_type: "modified".into() },
-        ]).unwrap();
+        let id2 = db
+            .create_queue_item(
+                r.id,
+                "main",
+                "g2",
+                "msg2",
+                &[QueueItemFile {
+                    path: "b.rs".into(),
+                    original_path: None,
+                    change_type: "modified".into(),
+                }],
+            )
+            .unwrap();
         db.schedule_items(r.id, &[(id2, 2000)]).unwrap();
         db.begin_execution(id2).unwrap();
         // Manually set commit_hash without changing status.
         {
             let conn = db.0.lock().unwrap();
-            conn.execute("UPDATE queue_items SET commit_hash = 'hash123' WHERE id = ?1", [id2]).unwrap();
+            conn.execute(
+                "UPDATE queue_items SET commit_hash = 'hash123' WHERE id = ?1",
+                [id2],
+            )
+            .unwrap();
         }
 
         // Reconcile — should mark as Completed since hash exists.
@@ -3044,9 +3791,19 @@ mod tests {
     fn persist_pre_commit_head() {
         let db = mem();
         let r = db.add_repository("/tmp/prehead", "repo").unwrap();
-        let id = db.create_queue_item(r.id, "main", "g", "msg", &[
-            QueueItemFile { path: "a.rs".into(), original_path: None, change_type: "modified".into() },
-        ]).unwrap();
+        let id = db
+            .create_queue_item(
+                r.id,
+                "main",
+                "g",
+                "msg",
+                &[QueueItemFile {
+                    path: "a.rs".into(),
+                    original_path: None,
+                    change_type: "modified".into(),
+                }],
+            )
+            .unwrap();
 
         db.persist_pre_commit_head(id, "abc123def456").unwrap();
         // Verify it was stored (indirectly through reconciliation behavior).

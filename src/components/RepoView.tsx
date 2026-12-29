@@ -65,11 +65,14 @@ export function RepoView({
   }, [repo.path]);
 
   const loadAssignedFiles = useCallback(() => {
-    api.listAssignedFiles(repo.id).then((files) => {
-      const map = new Map<string, AssignedFile>();
-      for (const f of files) map.set(f.path, f);
-      setAssignedFiles(map);
-    }).catch(() => setAssignedFiles(new Map()));
+    api
+      .listAssignedFiles(repo.id)
+      .then((files) => {
+        const map = new Map<string, AssignedFile>();
+        for (const f of files) map.set(f.path, f);
+        setAssignedFiles(map);
+      })
+      .catch(() => setAssignedFiles(new Map()));
   }, [repo.id]);
 
   useEffect(loadStatus, [loadStatus]);
@@ -78,17 +81,13 @@ export function RepoView({
   const autoSwitchedForPausedRef = useRef(false);
 
   useEffect(() => {
-    autoSwitchedForPausedRef.current = false;
-  }, [repo.id]);
-
-  useEffect(() => {
     if (autoSwitchedForPausedRef.current) return;
     const hasPaused = queueItems.some((i) => i.status === "Paused");
     if (hasPaused) {
       autoSwitchedForPausedRef.current = true;
       setTab("drafts");
     }
-  }, [queueItems, repo.id]);
+  }, [queueItems]);
 
   const branch = status?.current_branch ?? null;
   const changes = status?.changes ?? [];
@@ -107,8 +106,11 @@ export function RepoView({
       const available = paths.filter((p) => !assignedFiles.has(p));
       const allOn = available.length > 0 && available.every((p) => prev.has(p));
       const next = new Set(prev);
-      if (allOn) available.forEach((p) => next.delete(p));
-      else available.forEach((p) => next.add(p));
+      if (allOn) {
+        for (const p of available) next.delete(p);
+      } else {
+        for (const p of available) next.add(p);
+      }
       return next;
     });
 
@@ -138,11 +140,7 @@ export function RepoView({
     setBatchDraft({ files: draftFiles(available) });
   };
 
-  const saveSingle = async (
-    id: number | null,
-    commitMessage: string,
-    files: QueueItemFile[]
-  ) => {
+  const saveSingle = async (id: number | null, commitMessage: string, files: QueueItemFile[]) => {
     setSaving(true);
     try {
       if (id == null) {
@@ -187,7 +185,7 @@ export function RepoView({
   const handleEditSave = async (
     commitMessage: string,
     targetBranch: string,
-    files: QueueItemFile[]
+    files: QueueItemFile[],
   ) => {
     if (!editDraft) return;
     setSaving(true);
@@ -210,10 +208,12 @@ export function RepoView({
     }
   };
 
-  const handleScheduleConfirm = async (assignments: { item_id: number; scheduled_time: number }[]) => {
+  const handleScheduleConfirm = async (
+    assignments: { item_id: number; scheduled_time: number }[],
+  ) => {
     // Separate Draft items (schedule) from Scheduled items (reschedule).
     const draftIds = new Set(
-      (scheduleComposer ?? []).filter((d) => d.status === "Draft").map((d) => d.id)
+      (scheduleComposer ?? []).filter((d) => d.status === "Draft").map((d) => d.id),
     );
     const toSchedule = assignments.filter((a) => draftIds.has(a.item_id));
     const toReschedule = assignments.filter((a) => !draftIds.has(a.item_id));
@@ -240,7 +240,10 @@ export function RepoView({
             status={status}
             loading={loading}
             error={error}
-            onRefresh={() => { loadStatus(); loadAssignedFiles(); }}
+            onRefresh={() => {
+              loadStatus();
+              loadAssignedFiles();
+            }}
             selected={selected}
             onToggle={toggle}
             onToggleAllVisible={toggleAllVisible}
@@ -394,8 +397,12 @@ function SelectionPanel({
     <div className="flex flex-col gap-4 p-5 animate-fadeIn select-none">
       <div className="flex items-center justify-between border-b border-[var(--color-border)] pb-3">
         <div>
-          <div className="text-sm font-bold text-[var(--color-text)]">{count} {count === 1 ? "file" : "files"} selected</div>
-          <div className="text-[11px] text-[var(--color-muted)]">Ready for draft commit creation</div>
+          <div className="text-sm font-bold text-[var(--color-text)]">
+            {count} {count === 1 ? "file" : "files"} selected
+          </div>
+          <div className="text-[11px] text-[var(--color-muted)]">
+            Ready for draft commit creation
+          </div>
         </div>
         <button
           onClick={onClear}
@@ -406,17 +413,28 @@ function SelectionPanel({
       </div>
 
       <div className="flex flex-col gap-2">
-        <Button variant="primary" onClick={onGroupIntoOne} className="w-full justify-center py-2 font-semibold">
+        <Button
+          variant="primary"
+          onClick={onGroupIntoOne}
+          className="w-full justify-center py-2 font-semibold"
+        >
           <Plus className="h-4 w-4" /> Group into single draft
         </Button>
-        <Button variant="default" onClick={onBatchOnePerFile} className="w-full justify-center py-2">
+        <Button
+          variant="default"
+          onClick={onBatchOnePerFile}
+          className="w-full justify-center py-2"
+        >
           <Plus className="h-4 w-4 text-[var(--color-accent)]" /> One draft per file ({count})
         </Button>
       </div>
 
       <div className="rounded-[var(--radius-control)] border border-[var(--color-border)] bg-[var(--color-surface-2)] p-3 text-[11px] leading-relaxed text-[var(--color-muted)]">
         <p className="font-semibold text-[var(--color-text)] mb-1">How draft commits work:</p>
-        <p>Created drafts stage assigned files only. No files are committed to Git history until scheduled or executed.</p>
+        <p>
+          Created drafts stage assigned files only. No files are committed to Git history until
+          scheduled or executed.
+        </p>
       </div>
     </div>
   );
@@ -440,4 +458,3 @@ function InspectorHelp({ draftCount }: { draftCount: number }) {
     />
   );
 }
-

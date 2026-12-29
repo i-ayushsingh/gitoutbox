@@ -5,8 +5,8 @@
 use std::path::Path;
 use std::process::Command;
 
-use gitoutbox_lib::db::{Db, QueueItemFile};
 use gitoutbox_core::{get_status, inspect_repository};
+use gitoutbox_lib::db::{Db, QueueItemFile};
 
 fn temp_repo(tag: &str) -> std::path::PathBuf {
     let dir = std::env::temp_dir().join(format!(
@@ -32,7 +32,12 @@ fn git(dir: &Path, args: &[&str]) {
         .args(args)
         .output()
         .expect("git available");
-    assert!(s.status.success(), "git {:?}: {}", args, String::from_utf8_lossy(&s.stderr));
+    assert!(
+        s.status.success(),
+        "git {:?}: {}",
+        args,
+        String::from_utf8_lossy(&s.stderr)
+    );
 }
 
 fn db() -> Db {
@@ -79,7 +84,10 @@ fn inspect_then_persist_commit_group() {
         .collect();
 
     let store = db();
-    let repo_id = store.add_repository(repo.to_str().unwrap(), "e2e").unwrap().id;
+    let repo_id = store
+        .add_repository(repo.to_str().unwrap(), "e2e")
+        .unwrap()
+        .id;
     let item_id = store
         .create_queue_item(repo_id, "main", "Add a and b", "feat: add modules", &files)
         .unwrap();
@@ -91,7 +99,12 @@ fn inspect_then_persist_commit_group() {
     assert_eq!(items[0].commit_message, "feat: add modules");
     assert_eq!(items[0].status, "Draft");
     assert_eq!(items[0].files.len(), 2);
-    assert!(items[0].files.iter().any(|f| f.path == "c.rs" && f.change_type == "untracked"));
-    assert!(items[0].files.iter().any(|f| f.path == "a.rs" && f.change_type == "modified"));
+    assert!(items[0]
+        .files
+        .iter()
+        .any(|f| f.path == "c.rs" && f.change_type == "untracked"));
+    assert!(items[0]
+        .files
+        .iter()
+        .any(|f| f.path == "a.rs" && f.change_type == "modified"));
 }
-

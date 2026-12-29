@@ -110,9 +110,16 @@ export function TemplatesView({
             </div>
             <div className="grid grid-cols-2 gap-2 text-xs">
               {VARIABLES_HELP.map((item) => (
-                <div key={item.var} className="flex items-start gap-2 rounded bg-[var(--color-surface-2)] p-2 border border-[var(--color-border)]">
-                  <code className="shrink-0 font-[family-name:var(--font-mono)] text-[11px] font-bold text-[var(--color-accent)]">{item.var}</code>
-                  <span className="text-[11px] text-[var(--color-muted)] leading-snug">{item.desc}</span>
+                <div
+                  key={item.var}
+                  className="flex items-start gap-2 rounded bg-[var(--color-surface-2)] p-2 border border-[var(--color-border)]"
+                >
+                  <code className="shrink-0 font-[family-name:var(--font-mono)] text-[11px] font-bold text-[var(--color-accent)]">
+                    {item.var}
+                  </code>
+                  <span className="text-[11px] text-[var(--color-muted)] leading-snug">
+                    {item.desc}
+                  </span>
                 </div>
               ))}
             </div>
@@ -141,7 +148,9 @@ export function TemplatesView({
                 <div className="flex items-start justify-between gap-3">
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-2">
-                      <span className="text-xs font-semibold text-[var(--color-text)] truncate">{tpl.name}</span>
+                      <span className="text-xs font-semibold text-[var(--color-text)] truncate">
+                        {tpl.name}
+                      </span>
                     </div>
                     <div className="mt-2 rounded-[var(--radius-control)] bg-[var(--color-surface-2)] border border-[var(--color-border)] p-2.5 font-[family-name:var(--font-mono)] text-xs text-[var(--color-text)] whitespace-pre-wrap break-words leading-relaxed">
                       {tpl.template}
@@ -182,7 +191,10 @@ export function TemplatesView({
 
       {/* Delete confirmation modal */}
       {confirmDelete && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" onClick={() => setConfirmDelete(null)}>
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4"
+          onClick={() => setConfirmDelete(null)}
+        >
           <div
             className="w-full max-w-sm rounded-[var(--radius-dialog)] border border-[var(--color-border)] bg-[var(--color-surface)] shadow-xl"
             onClick={(e) => e.stopPropagation()}
@@ -190,7 +202,8 @@ export function TemplatesView({
             <div className="px-4 py-3">
               <h3 className="text-sm font-semibold text-[var(--color-text)]">Delete template?</h3>
               <p className="mt-2 text-xs text-[var(--color-muted)] leading-relaxed">
-                Are you sure you want to delete &ldquo;{confirmDelete}&rdquo;? Draft commits using this template pattern will retain their text.
+                Are you sure you want to delete &ldquo;{confirmDelete}&rdquo;? Draft commits using
+                this template pattern will retain their text.
               </p>
             </div>
             <div className="flex justify-end gap-2 border-t border-[var(--color-border)] px-4 py-3">

@@ -1,10 +1,6 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { X, AlertTriangle, Settings } from "lucide-react";
-import {
-  type QueueItem,
-  type QueueItemFile,
-  type Template,
-} from "../lib/ipc";
+import type { QueueItem, QueueItemFile, Template } from "../lib/ipc";
 import { expandTemplate, usesSingleFileVariable } from "../lib/templates";
 import { Button } from "./ui";
 
@@ -34,7 +30,7 @@ export function ComposerDialog({
   onSave: (
     id: number | null,
     commitMessage: string,
-    files: QueueItemFile[]
+    files: QueueItemFile[],
   ) => Promise<void> | void;
   onNavigateToTemplates?: () => void;
 }) {
@@ -44,6 +40,9 @@ export function ComposerDialog({
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
 
+  const latestTemplatesRef = useRef(templates);
+  latestTemplatesRef.current = templates;
+
   useEffect(() => {
     if (!open) return;
     const t = target?.existing;
@@ -51,12 +50,13 @@ export function ComposerDialog({
     setSaving(false);
     setSaveError(null);
 
-    // Restore last-used template preference.
+    // Restore last-used template preference without re-resetting on templates ref updates.
+    const available = latestTemplatesRef.current;
     const last = localStorage.getItem(LAST_TEMPLATE_KEY);
-    if (last && templates.some((t) => t.name === last)) {
+    if (last && available.some((tmpl) => tmpl.name === last)) {
       setTemplateName(last);
-    } else if (templates.length > 0) {
-      setTemplateName(templates[0].name);
+    } else if (available.length > 0) {
+      setTemplateName(available[0].name);
     } else {
       setTemplateName("");
     }
@@ -90,10 +90,9 @@ export function ComposerDialog({
   const preview = expandTemplate(
     message,
     files.map((f) => ({ path: f.path })),
-    { repo: repoName, branch }
+    { repo: repoName, branch },
   );
-  const warnsSingleVar =
-    files.length > 1 && usesSingleFileVariable(message);
+  const warnsSingleVar = files.length > 1 && usesSingleFileVariable(message);
 
   const canSave = message.trim().length > 0 && files.length > 0 && !saving;
 
@@ -101,11 +100,7 @@ export function ComposerDialog({
     setSaving(true);
     setSaveError(null);
     try {
-      await onSave(
-        existing?.id ?? null,
-        message.trim(),
-        files
-      );
+      await onSave(existing?.id ?? null, message.trim(), files);
       onClose();
     } catch (e) {
       setSaveError(String(e));
@@ -115,7 +110,10 @@ export function ComposerDialog({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" onClick={onClose}>
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4"
+      onClick={onClose}
+    >
       <div
         className="w-full max-w-lg rounded-[var(--radius-dialog)] border border-[var(--color-border)] bg-[var(--color-surface)] shadow-xl"
         onClick={(e) => e.stopPropagation()}
@@ -198,7 +196,8 @@ export function ComposerDialog({
                 <code className="bg-[var(--color-surface-2)] px-1 py-0.5 rounded text-[10px]">{`{stem}`}</code>{" "}
                 or{" "}
                 <code className="bg-[var(--color-surface-2)] px-1 py-0.5 rounded text-[10px]">{`{filename}`}</code>
-                ) but this draft has {files.length} files. These variables cannot resolve and are replaced with placeholders.
+                ) but this draft has {files.length} files. These variables cannot resolve and are
+                replaced with placeholders.
               </span>
             </div>
           )}

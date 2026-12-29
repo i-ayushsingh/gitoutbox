@@ -40,7 +40,10 @@ function getInitialView(): { view: View; repoId: number | null } {
     if (raw) {
       const parsed = JSON.parse(raw);
       if (parsed.view) {
-        return { view: parsed.view as View, repoId: typeof parsed.repoId === "number" ? parsed.repoId : null };
+        return {
+          view: parsed.view as View,
+          repoId: typeof parsed.repoId === "number" ? parsed.repoId : null,
+        };
       }
     }
   } catch {}
@@ -48,9 +51,7 @@ function getInitialView(): { view: View; repoId: number | null } {
 }
 
 export default function App() {
-  const [onboarded, setOnboarded] = useState(
-    () => localStorage.getItem(ONBOARDED_KEY) === "1"
-  );
+  const [onboarded, setOnboarded] = useState(() => localStorage.getItem(ONBOARDED_KEY) === "1");
   const initial = getInitialView();
   const [repositories, setRepositories] = useState<Repository[]>([]);
   const [view, setView] = useState<View>(initial.view);
@@ -61,7 +62,12 @@ export default function App() {
   const [addError, setAddError] = useState<string | null>(null);
   const [addNotice, setAddNotice] = useState<string | null>(null);
   const noticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const [repoToRemove, setRepoToRemove] = useState<{ id: number; name: string; draftCount: number; scheduledCount: number } | null>(null);
+  const [repoToRemove, setRepoToRemove] = useState<{
+    id: number;
+    name: string;
+    draftCount: number;
+    scheduledCount: number;
+  } | null>(null);
 
   // Today / All Queues state
   const [todayItems, setTodayItems] = useState<QueueItem[]>([]);
@@ -115,16 +121,25 @@ export default function App() {
   }, [repoId]);
 
   const refreshTemplates = useCallback(() => {
-    api.listTemplates().then(setTemplates).catch(() => setTemplates([]));
+    api
+      .listTemplates()
+      .then(setTemplates)
+      .catch(() => setTemplates([]));
   }, []);
 
   const loadTodayItems = useCallback(() => {
     const { from, to } = getTodayRange();
-    api.listAllScheduledItems(from, to).then(setTodayItems).catch(() => setTodayItems([]));
+    api
+      .listAllScheduledItems(from, to)
+      .then(setTodayItems)
+      .catch(() => setTodayItems([]));
   }, []);
 
   const loadAllScheduledItems = useCallback(() => {
-    api.listAllScheduledItems().then(setAllScheduledItems).catch(() => setAllScheduledItems([]));
+    api
+      .listAllScheduledItems()
+      .then(setAllScheduledItems)
+      .catch(() => setAllScheduledItems([]));
   }, []);
 
   useEffect(() => {
@@ -150,11 +165,14 @@ export default function App() {
     setOnboarded(false);
   };
 
-  const switchToRepo = useCallback((id: number) => {
-    setSelected((prev) => switchRepo({ repoId, selected: prev }, id).selected);
-    setRepoId(id);
-    setView("repo");
-  }, [repoId]);
+  const switchToRepo = useCallback(
+    (id: number) => {
+      setSelected((prev) => switchRepo({ repoId, selected: prev }, id).selected);
+      setRepoId(id);
+      setView("repo");
+    },
+    [repoId],
+  );
 
   const handleReviewPaused = useCallback(() => {
     const firstPaused = allScheduledItems.find((i) => i.status === "Paused");
@@ -167,7 +185,11 @@ export default function App() {
     setAddError(null);
     setAddNotice(null);
     try {
-      const picked = await open({ directory: true, multiple: false, title: "Add local repository" });
+      const picked = await open({
+        directory: true,
+        multiple: false,
+        title: "Add local repository",
+      });
       if (typeof picked !== "string") return;
       const result = await api.addRepository(picked);
       refreshRepos();
@@ -180,11 +202,14 @@ export default function App() {
     }
   }, [refreshRepos, switchToRepo]);
 
-  const handleRefreshRepo = useCallback((id: number) => {
-    if (repoId === id) {
-      loadQueueItems();
-    }
-  }, [repoId, loadQueueItems]);
+  const handleRefreshRepo = useCallback(
+    (id: number) => {
+      if (repoId === id) {
+        loadQueueItems();
+      }
+    },
+    [repoId, loadQueueItems],
+  );
 
   const handleOpenInExplorer = useCallback(async (path: string) => {
     try {
@@ -230,7 +255,7 @@ export default function App() {
     );
   }
 
-  const activeRepo = repoId != null ? repositories.find((r) => r.id === repoId) ?? null : null;
+  const activeRepo = repoId != null ? (repositories.find((r) => r.id === repoId) ?? null) : null;
 
   return (
     <div className="flex h-screen bg-[var(--color-bg)]">
@@ -252,7 +277,10 @@ export default function App() {
               <AlertTriangle className="h-4 w-4 shrink-0 text-[var(--color-warn)]" />
               <div>
                 <span className="font-semibold">GitOutbox needs your attention. </span>
-                <span>{pausedCount} scheduled commit{pausedCount === 1 ? "" : "s"} require{pausedCount === 1 ? "s" : ""} recovery.</span>
+                <span>
+                  {pausedCount} scheduled commit{pausedCount === 1 ? "" : "s"} require
+                  {pausedCount === 1 ? "s" : ""} recovery.
+                </span>
               </div>
             </div>
             <div className="flex items-center gap-2">
@@ -273,7 +301,8 @@ export default function App() {
             onClick={() => setAddError(null)}
             className="flex w-full items-center gap-2 border-b border-[var(--color-border)] bg-[color-mix(in_srgb,var(--color-danger)_10%,transparent)] px-4 py-2 text-xs text-[var(--color-danger)] hover:bg-[color-mix(in_srgb,var(--color-danger)_15%,transparent)] text-left"
           >
-            <AlertTriangle className="h-4 w-4 shrink-0" /> <span className="flex-1">{addError}</span>
+            <AlertTriangle className="h-4 w-4 shrink-0" />{" "}
+            <span className="flex-1">{addError}</span>
             <span className="text-[10px] opacity-60 uppercase tracking-wider">Dismiss</span>
           </button>
         )}
@@ -293,7 +322,11 @@ export default function App() {
               queueItems={queueItems}
               selected={selected}
               onSelectionChange={setSelected}
-              onQueueChanged={() => { loadQueueItems(); loadTodayItems(); loadAllScheduledItems(); }}
+              onQueueChanged={() => {
+                loadQueueItems();
+                loadTodayItems();
+                loadAllScheduledItems();
+              }}
               templates={templates}
             />
           ) : view === "settings" ? (
@@ -302,15 +335,27 @@ export default function App() {
             <TemplatesView
               templates={templates}
               onRefresh={refreshTemplates}
-              onCreate={async (name, template) => { await api.createTemplate(name, template); }}
-              onUpdate={async (name, template) => { await api.updateTemplate(name, template); }}
-              onDuplicate={async (sourceName) => { await api.duplicateTemplate(sourceName); }}
-              onDelete={async (name) => { await api.deleteTemplate(name); }}
+              onCreate={async (name, template) => {
+                await api.createTemplate(name, template);
+              }}
+              onUpdate={async (name, template) => {
+                await api.updateTemplate(name, template);
+              }}
+              onDuplicate={async (sourceName) => {
+                await api.duplicateTemplate(sourceName);
+              }}
+              onDelete={async (name) => {
+                await api.deleteTemplate(name);
+              }}
             />
           ) : view === "today" ? (
             <TodayView items={todayItems} repositories={repositories} onAddRepo={addRepository} />
           ) : view === "queues" ? (
-            <AllQueuesView items={allScheduledItems} repositories={repositories} onAddRepo={addRepository} />
+            <AllQueuesView
+              items={allScheduledItems}
+              repositories={repositories}
+              onAddRepo={addRepository}
+            />
           ) : view === "activity" ? (
             <ActivityView />
           ) : (
@@ -321,7 +366,10 @@ export default function App() {
 
       {/* Repository removal confirmation dialog */}
       {repoToRemove && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" onClick={() => setRepoToRemove(null)}>
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4"
+          onClick={() => setRepoToRemove(null)}
+        >
           <div
             className="w-full max-w-sm rounded-[var(--radius-dialog)] border border-[var(--color-border)] bg-[var(--color-surface)] shadow-xl"
             onClick={(e) => e.stopPropagation()}
@@ -330,10 +378,14 @@ export default function App() {
               <h3 className="text-sm font-medium">Remove {repoToRemove.name}?</h3>
               {repoToRemove.draftCount > 0 || repoToRemove.scheduledCount > 0 ? (
                 <p className="mt-2 text-xs text-[var(--color-muted)] font-sans leading-normal">
-                  {repoToRemove.draftCount > 0 && `${repoToRemove.draftCount} draft commit${repoToRemove.draftCount === 1 ? "" : "s"}`}
+                  {repoToRemove.draftCount > 0 &&
+                    `${repoToRemove.draftCount} draft commit${repoToRemove.draftCount === 1 ? "" : "s"}`}
                   {repoToRemove.draftCount > 0 && repoToRemove.scheduledCount > 0 && " and "}
-                  {repoToRemove.scheduledCount > 0 && `${repoToRemove.scheduledCount} scheduled commit${repoToRemove.scheduledCount === 1 ? "" : "s"}`}
-                  {" will also be removed from GitOutbox. Your local repository and Git history will not be changed."}
+                  {repoToRemove.scheduledCount > 0 &&
+                    `${repoToRemove.scheduledCount} scheduled commit${repoToRemove.scheduledCount === 1 ? "" : "s"}`}
+                  {
+                    " will also be removed from GitOutbox. Your local repository and Git history will not be changed."
+                  }
                 </p>
               ) : (
                 <p className="mt-2 text-xs text-[var(--color-muted)] font-sans leading-normal">
@@ -364,7 +416,8 @@ function NoReposEmptyState({ onAddRepo }: { onAddRepo: () => void }) {
       </div>
       <h2 className="text-lg font-semibold text-[var(--color-text)] mb-2">No repositories yet</h2>
       <p className="max-w-md text-xs text-[var(--color-muted)] leading-relaxed mb-6">
-        GitOutbox works with any local Git repository.<br />
+        GitOutbox works with any local Git repository.
+        <br />
         Add your first repository to begin creating draft commits and scheduling them.
       </p>
       <Button variant="primary" onClick={onAddRepo} className="px-6 py-2 text-xs font-medium">
@@ -425,10 +478,15 @@ function TodayView({
             {timeItems.map((item) => {
               const repo = repositories.find((r) => r.id === item.repository_id);
               return (
-                <div key={item.id} className="flex items-start gap-3 border-b border-[var(--color-border)] px-4 py-2">
+                <div
+                  key={item.id}
+                  className="flex items-start gap-3 border-b border-[var(--color-border)] px-4 py-2"
+                >
                   <div className="min-w-0 flex-1">
                     <div className="truncate font-[family-name:var(--font-mono)] text-xs text-[var(--color-text)]">
-                      {item.commit_message || <span className="text-[var(--color-faint)]">No message</span>}
+                      {item.commit_message || (
+                        <span className="text-[var(--color-faint)]">No message</span>
+                      )}
                     </div>
                     <div className="mt-0.5 flex items-center gap-2 text-[10px] text-[var(--color-faint)]">
                       <FileText className="h-3 w-3" />
@@ -501,17 +559,25 @@ function AllQueuesView({
             </div>
             {dateItems.map((item) => {
               const time = item.scheduled_time
-                ? new Date(item.scheduled_time * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
+                ? new Date(item.scheduled_time * 1000).toLocaleTimeString([], {
+                    hour: "2-digit",
+                    minute: "2-digit",
+                  })
                 : "";
               const repo = repositories.find((r) => r.id === item.repository_id);
               return (
-                <div key={item.id} className="flex items-start gap-3 border-b border-[var(--color-border)] px-4 py-2">
+                <div
+                  key={item.id}
+                  className="flex items-start gap-3 border-b border-[var(--color-border)] px-4 py-2"
+                >
                   <span className="shrink-0 w-14 text-right font-[family-name:var(--font-mono)] text-[10px] text-[var(--color-faint)]">
                     {time}
                   </span>
                   <div className="min-w-0 flex-1">
                     <div className="truncate font-[family-name:var(--font-mono)] text-xs text-[var(--color-text)]">
-                      {item.commit_message || <span className="text-[var(--color-faint)]">No message</span>}
+                      {item.commit_message || (
+                        <span className="text-[var(--color-faint)]">No message</span>
+                      )}
                     </div>
                     <div className="mt-0.5 flex items-center gap-2 text-[10px] text-[var(--color-faint)]">
                       <FileText className="h-3 w-3" />
@@ -548,9 +614,21 @@ function Placeholder({
   }
 
   const map = {
-    queues: { icon: ListChecks, title: "No queues yet", hint: "Scheduled commit queues will appear here." },
-    activity: { icon: ScrollText, title: "No activity yet", hint: "Every scheduled operation will be logged here." },
-    settings: { icon: SettingsIcon, title: "Settings", hint: "Template management and missed-schedule policy." },
+    queues: {
+      icon: ListChecks,
+      title: "No queues yet",
+      hint: "Scheduled commit queues will appear here.",
+    },
+    activity: {
+      icon: ScrollText,
+      title: "No activity yet",
+      hint: "Every scheduled operation will be logged here.",
+    },
+    settings: {
+      icon: SettingsIcon,
+      title: "Settings",
+      hint: "Template management and missed-schedule policy.",
+    },
   } as const;
   const m = map[view as keyof typeof map] ?? map.settings;
   return <EmptyState icon={m.icon} title={m.title} hint={m.hint} />;

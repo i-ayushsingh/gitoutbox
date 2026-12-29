@@ -18,7 +18,9 @@ export function EmptyState({
       </div>
       <div className="text-sm font-semibold text-[var(--color-text)] mb-1">{title}</div>
       {hint && (
-        <div className="max-w-sm text-xs text-[var(--color-muted)] leading-relaxed mb-4">{hint}</div>
+        <div className="max-w-sm text-xs text-[var(--color-muted)] leading-relaxed mb-4">
+          {hint}
+        </div>
       )}
       {action}
     </div>
@@ -32,6 +34,7 @@ export function Button({
   disabled,
   type = "button",
   className = "",
+  title,
 }: {
   children: React.ReactNode;
   onClick?: () => void;
@@ -39,6 +42,7 @@ export function Button({
   disabled?: boolean;
   type?: "button" | "submit";
   className?: string;
+  title?: string;
 }) {
   const base =
     "inline-flex items-center justify-center gap-1.5 rounded-[var(--radius-control)] px-3 py-1.5 text-xs font-medium transition-all duration-150 cursor-pointer disabled:opacity-50 disabled:pointer-events-none focus-visible:outline-none active:scale-[0.98]";
@@ -53,7 +57,13 @@ export function Button({
       "bg-[color-mix(in_srgb,var(--color-danger)_15%,transparent)] text-[var(--color-danger)] border border-[color-mix(in_srgb,var(--color-danger)_30%,transparent)] hover:bg-[color-mix(in_srgb,var(--color-danger)_25%,transparent)]",
   }[variant];
   return (
-    <button type={type} onClick={onClick} disabled={disabled} className={`${base} ${styles} ${className}`}>
+    <button
+      type={type}
+      onClick={onClick}
+      disabled={disabled}
+      title={title}
+      className={`${base} ${styles} ${className}`}
+    >
       {children}
     </button>
   );
@@ -72,8 +82,10 @@ export function Badge({
     default: "bg-[var(--color-surface-2)] text-[var(--color-muted)] border-[var(--color-border)]",
     ok: "bg-[color-mix(in_srgb,var(--color-ok)_15%,transparent)] text-[var(--color-ok)] border-[color-mix(in_srgb,var(--color-ok)_30%,transparent)]",
     warn: "bg-[color-mix(in_srgb,var(--color-warn)_15%,transparent)] text-[var(--color-warn)] border-[color-mix(in_srgb,var(--color-warn)_30%,transparent)]",
-    danger: "bg-[color-mix(in_srgb,var(--color-danger)_15%,transparent)] text-[var(--color-danger)] border-[color-mix(in_srgb,var(--color-danger)_30%,transparent)]",
-    accent: "bg-[color-mix(in_srgb,var(--color-accent)_15%,transparent)] text-[var(--color-accent)] border-[color-mix(in_srgb,var(--color-accent)_30%,transparent)]",
+    danger:
+      "bg-[color-mix(in_srgb,var(--color-danger)_15%,transparent)] text-[var(--color-danger)] border-[color-mix(in_srgb,var(--color-danger)_30%,transparent)]",
+    accent:
+      "bg-[color-mix(in_srgb,var(--color-accent)_15%,transparent)] text-[var(--color-accent)] border-[color-mix(in_srgb,var(--color-accent)_30%,transparent)]",
     faint: "bg-transparent text-[var(--color-faint)] border-[var(--color-border)]",
   }[variant];
 
@@ -86,7 +98,13 @@ export function Badge({
   );
 }
 
-export function Mono({ children, className = "" }: { children: React.ReactNode; className?: string }) {
+export function Mono({
+  children,
+  className = "",
+}: {
+  children: React.ReactNode;
+  className?: string;
+}) {
   return (
     <span className={`font-[family-name:var(--font-mono)] text-[var(--color-muted)] ${className}`}>
       {children}

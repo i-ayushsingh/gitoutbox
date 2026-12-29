@@ -16,9 +16,9 @@ GitOutbox operates under a strict, non-destructive safety contract designed to p
 ## 2. Fingerprint Protection (Content Gates)
 
 When you schedule a draft, GitOutbox computes a "fingerprint" of the files:
-* For each assigned file, it records the file path, size, state (e.g. Modified, Untracked, Deleted), and computes a SHA-256 hash of its contents.
+* For each assigned file, it records the file path, state (`Modified`, `Untracked`, `Deleted`, or `Renamed` with `original_path`), and the Git object hash via `git hash-object -- <path>` (SHA-1 in standard Git repos, SHA-256 in SHA-256 repos).
 * When the schedule time is reached, GitOutbox re-calculates the fingerprints of the files in your workspace.
-* **Invariant**: If any hash, path, or file size differs, the workspace has changed since the schedule was created. GitOutbox immediately aborts, marks the item as `Paused` (`Needs Review`), and notifies you. This prevents you from accidentally committing changes you made after scheduling the item.
+* **Invariant**: If any hash, path, or state differs, the workspace has changed since the schedule was created. GitOutbox immediately aborts, marks the item as `Paused` (`Needs Review`), and notifies you. This prevents you from accidentally committing changes you made after scheduling the item.
 
 ---
 
@@ -27,10 +27,10 @@ When you schedule a draft, GitOutbox computes a "fingerprint" of the files:
 Even though GitOutbox stages files by their explicit relative paths, there is a risk that unrelated changes could be staged (for example, due to Git hooks or unexpected file moves).
 
 To protect against this, GitOutbox implements a **double-verification gate**:
-1. Staged files are added via `git add path1 path2 ...`.
-2. The executor immediately calls `git status --porcelain=v2 -z` to inspect the Git index.
-3. It parses all files currently in the index (staged changes).
-4. **Verification Invariant**: The set of staged paths in the index must be **exactly equal** to the set of assigned paths in the queue item. If any extra file is found staged (or any assigned file is missing), the executor runs a soft reset to unstage the files and aborts the execution.
+1. Staged files are added via `git --literal-pathspecs add -- path1 path2 ...` (both paths for renames).
+2. The executor immediately calls `git diff --cached --no-renames --name-only -z` to inspect the Git index.
+3. **Verification Invariant**: The set of staged paths in the index must be **exactly equal** to the expected index paths in the queue item. If any extra file is found staged (or any assigned file is missing), GitOutbox unstages only the paths it newly staged (never pre-staged user overlaps) and pauses.
+4. Post-stage content verification checks `git --literal-pathspecs ls-files --stage -z -- <path>` (stage `0` only) against expected fingerprints before committing.
 
 ---
 
@@ -44,10 +44,13 @@ If you are actively working in a repository, you might have changes staged in yo
 
 ## 5. Branch and Merge Preflights
 
-* **Branch Gate**: GitOutbox checks your active branch using `git symbolic-ref`. If your workspace is on `feature-branch` but the scheduled item targets `main`, execution halts and pauses. GitOutbox will **never** checkout branches in your workspace.
-* **Unsafe Operation Gate**: GitOutbox checks for files indicating active conflicts or state manipulations. If any of the following files are found in the `.git/` folder, execution is blocked:
-  - `MERGE_HEAD` (Merge in progress)
-  - `REBASE_HEAD` or `rebase-apply/` (Rebase in progress)
+* **Branch Gate**: GitOutbox checks your active branch using `git symbolic-ref --quiet --short HEAD` (rejecting detached HEAD cleanly). If your workspace is on `feature-branch` but the scheduled item targets `main`, execution halts and pauses. GitOutbox will **never** checkout branches in your workspace.
+* **Unsafe Operation Gate**: GitOutbox checks both `--git-dir` and `--git-common-dir` (for linked worktrees). If any of the following markers exist, execution is blocked:
+  - `MERGE_HEAD` / `AUTO_MERGE` (Merge in progress)
+  - `rebase-merge`, `rebase-apply`, or `REBASE_HEAD` (Rebase in progress)
+  - `rebase-apply/applying` (`git am` in progress)
   - `CHERRY_PICK_HEAD` (Cherry-pick in progress)
   - `REVERT_HEAD` (Revert in progress)
+  - `sequencer/todo` or `sequencer/head` (Multi-commit sequencer in progress)
   - `BISECT_LOG` (Bisect in progress)
+  - `index.lock` (Active or stale index lock)
