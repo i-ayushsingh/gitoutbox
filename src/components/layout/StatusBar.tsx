@@ -1,4 +1,6 @@
 import { AlertTriangle, Clock, GitBranch, Pause, Play } from "lucide-react";
+import { useAppearance } from "../../design-system/themes/themeEngine";
+import { formatShortTime } from "../../features/scheduling/scheduleUtils";
 import { cn } from "../../lib/utils";
 import { Tooltip, TooltipContent, TooltipTrigger } from "../ui";
 
@@ -23,12 +25,8 @@ export function StatusBar({
   nextScheduledTime: number | null;
   onReviewPaused: () => void;
 }) {
-  const nextLabel = nextScheduledTime
-    ? new Date(nextScheduledTime * 1000).toLocaleTimeString([], {
-        hour: "2-digit",
-        minute: "2-digit",
-      })
-    : null;
+  const { timeFormat } = useAppearance();
+  const nextLabel = nextScheduledTime ? formatShortTime(nextScheduledTime, timeFormat) : null;
 
   const attentionLabel = pausedCount === 1 ? "1 needs attention" : `${pausedCount} need attention`;
 

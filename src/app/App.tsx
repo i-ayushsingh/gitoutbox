@@ -1,16 +1,13 @@
 import { open } from "@tauri-apps/plugin-dialog";
 import { AlertTriangle, Info, Menu, X } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { PanelImperativeHandle } from "react-resizable-panels";
-import { ActivityView } from "../components/ActivityView";
-import { GitCheckScreen } from "../components/GitCheckScreen";
+import { ErrorBoundary } from "../components/ErrorBoundary";
 import { type GlobalView, LeftRail, type RepoBadgeCounts } from "../components/layout/LeftRail";
 import { type OutboxFilter, OutboxView } from "../components/layout/OutboxView";
 import { StatusBar } from "../components/layout/StatusBar";
 import { useShellShortcuts } from "../components/layout/useShellShortcuts";
-import { RepoView } from "../components/RepoView";
-import { SettingsView } from "../components/SettingsView";
-import { TemplatesView } from "../components/TemplatesView";
+import type { SettingsTab } from "../components/SettingsView";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -23,14 +20,38 @@ import {
   Dialog,
   DialogContent,
   DialogTitle,
+  type FeedbackToastItem,
+  FeedbackToastStack,
   IconButton,
+  LoadingState,
   ResizableGroup,
   ResizableHandle,
   ResizablePanel,
 } from "../components/ui";
 import { BrandMark } from "../design-system/icons/BrandMark";
+import { isAttentionStatus } from "../features/scheduling/scheduleUtils";
+import { subscribeEvent } from "../lib/events";
 import { api, type QueueItem, type Repository, type Template } from "../lib/ipc";
 import { switchRepo } from "../lib/selection";
+
+const ActivityView = lazy(() =>
+  import("../components/ActivityView").then((m) => ({ default: m.ActivityView })),
+);
+const GitCheckScreen = lazy(() =>
+  import("../components/GitCheckScreen").then((m) => ({ default: m.GitCheckScreen })),
+);
+const RepoView = lazy(() =>
+  import("../components/RepoView").then((m) => ({ default: m.RepoView })),
+);
+const SettingsView = lazy(() =>
+  import("../components/SettingsView").then((m) => ({ default: m.SettingsView })),
+);
+const TemplatesView = lazy(() =>
+  import("../components/TemplatesView").then((m) => ({ default: m.TemplatesView })),
+);
+const CommandPalette = lazy(() =>
+  import("../components/layout/CommandPalette").then((m) => ({ default: m.CommandPalette })),
+);
 
 const ONBOARDED_KEY = "gitoutbox.onboarded";
 const LAST_VIEW_KEY = "gitoutbox.last_view";
@@ -116,6 +137,17 @@ export default function App() {
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [addError, setAddError] = useState<string | null>(null);
   const [addNotice, setAddNotice] = useState<string | null>(null);
+  const [settingsInitialTab, setSettingsInitialTab] = useState<SettingsTab>("general");
+  const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
+  const [toasts, setToasts] = useState<FeedbackToastItem[]>([]);
+  const toastIdRef = useRef(1);
+  const pushToast = useCallback((message: string, tone: "info" | "success" = "info") => {
+    const id = toastIdRef.current++;
+    setToasts((prev) => [...prev.slice(-3), { id, message, tone }]);
+  }, []);
+  const dismissToast = useCallback((id: number) => {
+    setToasts((prev) => prev.filter((t) => t.id !== id));
+  }, []);
   const noticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const repoSearchInputRef = useRef<HTMLInputElement | null>(null);
   const sidebarPanelRef = useRef<PanelImperativeHandle | null>(null);
@@ -144,7 +176,7 @@ export default function App() {
   const [outboxError, setOutboxError] = useState<string | null>(null);
 
   const pausedCount = useMemo(
-    () => allScheduledItems.filter((i) => i.status === "Paused" || i.status === "Failed").length,
+    () => allScheduledItems.filter((i) => isAttentionStatus(i.status)).length,
     [allScheduledItems],
   );
   const pendingCount = useMemo(
@@ -162,7 +194,7 @@ export default function App() {
     const map = new Map<number, RepoBadgeCounts>();
     for (const item of allScheduledItems) {
       const current = map.get(item.repository_id) ?? { pending: 0, attention: 0 };
-      if (item.status === "Paused" || item.status === "Failed") current.attention += 1;
+      if (isAttentionStatus(item.status)) current.attention += 1;
       else if (item.status === "Scheduled") current.pending += 1;
       map.set(item.repository_id, current);
     }
@@ -294,6 +326,31 @@ export default function App() {
     refreshSchedulerPaused,
   ]);
 
+  // Phase 5H: subscribe to typed backend invalidation events with burst debouncing.
+  useEffect(() => {
+    const unsubQueue = subscribeEvent("queue:changed", () => {
+      refreshRepos();
+      loadAllScheduledItems();
+      loadTodayItems();
+    });
+    const unsubJob = subscribeEvent("job:updated", () => {
+      loadAllScheduledItems();
+      loadTodayItems();
+    });
+    const unsubSched = subscribeEvent("scheduler:state", (p) => {
+      setSchedulerPaused(p.paused);
+    });
+    const unsubAct = subscribeEvent("activity:appended", () => {
+      loadAllScheduledItems();
+    });
+    return () => {
+      unsubQueue();
+      unsubJob();
+      unsubSched();
+      unsubAct();
+    };
+  }, [refreshRepos, loadAllScheduledItems, loadTodayItems]);
+
   const completeOnboarding = () => {
     try {
       localStorage.setItem(ONBOARDED_KEY, "1");
@@ -385,7 +442,16 @@ export default function App() {
     onSelectActivity: () => selectGlobalView("activity"),
     onSelectTemplates: () => selectGlobalView("templates"),
     onFocusSearch: focusContextualSearch,
+    onToggleCommandPalette: () => setCommandPaletteOpen((prev) => !prev),
   });
+
+  const openSettingsAt = useCallback(
+    (tab: SettingsTab) => {
+      setSettingsInitialTab(tab);
+      selectGlobalView("settings");
+    },
+    [selectGlobalView],
+  );
 
   const addRepository = useCallback(async () => {
     setAddError(null);
@@ -459,7 +525,15 @@ export default function App() {
   if (!onboarded) {
     return (
       <div className="h-screen bg-[var(--color-canvas)]">
-        <GitCheckScreen onContinue={completeOnboarding} />
+        <ErrorBoundary
+          scope="Setup guide"
+          onReset={completeOnboarding}
+          resetLabel="Skip to workspace"
+        >
+          <Suspense fallback={<LoadingState label="Loading setup guide…" rows={4} />}>
+            <GitCheckScreen onContinue={completeOnboarding} />
+          </Suspense>
+        </ErrorBoundary>
       </div>
     );
   }
@@ -483,6 +557,7 @@ export default function App() {
       onRefreshRepo={handleRefreshRepo}
       onOpenInExplorer={handleOpenInExplorer}
       onRemoveRepo={handleRemoveRepoInit}
+      onReplayOnboarding={handleReplayOnboarding}
     />
   );
 
@@ -532,58 +607,104 @@ export default function App() {
 
       <div className="min-h-0 flex-1 overflow-hidden">
         {view === "repo" && activeRepo ? (
-          <RepoView
-            key={activeRepo.id}
-            repo={activeRepo}
-            queueItems={queueItems}
-            selected={selected}
-            onSelectionChange={setSelected}
-            onBranchChange={setActiveBranch}
-            onQueueChanged={() => {
-              loadQueueItems();
-              loadTodayItems();
-              loadAllScheduledItems();
-            }}
-            templates={templates}
-          />
+          <ErrorBoundary
+            scope={activeRepo.name}
+            variant="workspace"
+            onReset={() => selectGlobalView("outbox")}
+          >
+            <Suspense fallback={<LoadingState label="Loading repository…" rows={6} />}>
+              <RepoView
+                key={activeRepo.id}
+                repo={activeRepo}
+                queueItems={queueItems}
+                selected={selected}
+                onSelectionChange={setSelected}
+                onBranchChange={setActiveBranch}
+                onQueueChanged={() => {
+                  loadQueueItems();
+                  loadTodayItems();
+                  loadAllScheduledItems();
+                }}
+                templates={templates}
+                onOpenSettings={() => openSettingsAt("scheduling")}
+              />
+            </Suspense>
+          </ErrorBoundary>
         ) : view === "settings" ? (
-          <SettingsView onReplayOnboarding={handleReplayOnboarding} />
+          <ErrorBoundary
+            scope="Settings"
+            variant="workspace"
+            onReset={() => selectGlobalView("outbox")}
+          >
+            <Suspense fallback={<LoadingState label="Loading settings…" rows={6} />}>
+              <SettingsView
+                initialTab={settingsInitialTab}
+                repositories={repositories}
+                onSelectRepo={switchToRepo}
+                onRepositoriesChanged={() => {
+                  refreshRepos();
+                  loadTodayItems();
+                  loadAllScheduledItems();
+                }}
+                onReplayOnboarding={handleReplayOnboarding}
+                onNotify={(msg) => pushToast(msg, "success")}
+              />
+            </Suspense>
+          </ErrorBoundary>
         ) : view === "templates" ? (
-          <TemplatesView
-            templates={templates}
-            onRefresh={refreshTemplates}
-            onCreate={async (name, template) => {
-              await api.createTemplate(name, template);
-            }}
-            onUpdate={async (name, template) => {
-              await api.updateTemplate(name, template);
-            }}
-            onDuplicate={async (sourceName) => {
-              await api.duplicateTemplate(sourceName);
-            }}
-            onDelete={async (name) => {
-              await api.deleteTemplate(name);
-            }}
-          />
+          <ErrorBoundary
+            scope="Templates"
+            variant="workspace"
+            onReset={() => selectGlobalView("outbox")}
+          >
+            <Suspense fallback={<LoadingState label="Loading templates…" rows={6} />}>
+              <TemplatesView
+                templates={templates}
+                onRefresh={refreshTemplates}
+                onCreate={async (name, template) => {
+                  await api.createTemplate(name, template);
+                }}
+                onUpdate={async (name, template) => {
+                  await api.updateTemplate(name, template);
+                }}
+                onDuplicate={async (sourceName) => {
+                  await api.duplicateTemplate(sourceName);
+                }}
+                onDelete={async (name) => {
+                  await api.deleteTemplate(name);
+                }}
+              />
+            </Suspense>
+          </ErrorBoundary>
         ) : view === "activity" ? (
-          <ActivityView />
+          <ErrorBoundary
+            scope="Activity"
+            variant="workspace"
+            onReset={() => selectGlobalView("outbox")}
+          >
+            <Suspense fallback={<LoadingState label="Loading activity…" rows={6} />}>
+              <ActivityView repositories={repositories} onSelectRepo={switchToRepo} />
+            </Suspense>
+          </ErrorBoundary>
         ) : (
-          <OutboxView
-            allItems={allScheduledItems}
-            todayItems={todayItems}
-            repositories={repositories}
-            filter={outboxFilter}
-            loading={outboxLoading}
-            error={outboxError}
-            onFilterChange={setOutboxFilter}
-            onAddRepo={addRepository}
-            onOpenRepo={switchToRepo}
-            onRefresh={() => {
-              loadTodayItems();
-              loadAllScheduledItems();
-              refreshSchedulerPaused();
-            }}
-          />
+          <ErrorBoundary scope="Outbox" variant="workspace">
+            <OutboxView
+              allItems={allScheduledItems}
+              todayItems={todayItems}
+              repositories={repositories}
+              filter={outboxFilter}
+              loading={outboxLoading}
+              error={outboxError}
+              onFilterChange={setOutboxFilter}
+              onAddRepo={addRepository}
+              onOpenRepo={switchToRepo}
+              onRefresh={() => {
+                loadTodayItems();
+                loadAllScheduledItems();
+                refreshSchedulerPaused();
+              }}
+            />
+          </ErrorBoundary>
         )}
       </div>
     </main>
@@ -674,6 +795,39 @@ export default function App() {
           {railNode(false, () => setMobileNavOpen(false))}
         </DialogContent>
       </Dialog>
+
+      {/* Command Palette (Ctrl+K) */}
+      {commandPaletteOpen && (
+        <ErrorBoundary
+          scope="Command palette"
+          variant="workspace"
+          onReset={() => setCommandPaletteOpen(false)}
+        >
+          <Suspense fallback={null}>
+            <CommandPalette
+              open={commandPaletteOpen}
+              onOpenChange={setCommandPaletteOpen}
+              repositories={repositories}
+              schedulerPaused={schedulerPaused}
+              onSelectView={selectGlobalView}
+              onSelectRepo={switchToRepo}
+              onAddRepo={addRepository}
+              onToggleScheduler={handleToggleScheduler}
+              onRefreshAll={() => {
+                refreshRepos();
+                loadTodayItems();
+                loadAllScheduledItems();
+                refreshSchedulerPaused();
+                pushToast("Refreshed repositories and outbox");
+              }}
+              onReplayOnboarding={handleReplayOnboarding}
+              onOpenSettingsTab={(tab) => openSettingsAt(tab)}
+            />
+          </Suspense>
+        </ErrorBoundary>
+      )}
+
+      <FeedbackToastStack items={toasts} onDismiss={dismissToast} />
 
       {/* Repository removal confirmation (accessible AlertDialog) */}
       <AlertDialog

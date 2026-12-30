@@ -7,6 +7,7 @@ interface ShortcutHandlers {
   onSelectActivity: () => void;
   onSelectTemplates: () => void;
   onFocusSearch: () => void;
+  onToggleCommandPalette?: () => void;
 }
 
 function isEditableTarget(target: EventTarget | null): boolean {
@@ -28,6 +29,7 @@ export function useShellShortcuts({
   onSelectActivity,
   onSelectTemplates,
   onFocusSearch,
+  onToggleCommandPalette,
 }: ShortcutHandlers) {
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -35,9 +37,18 @@ export function useShellShortcuts({
       if (e.altKey || e.shiftKey) return;
       const ctrl = e.ctrlKey || e.metaKey;
       if (!ctrl) return;
-      if (hasOpenModal()) return;
 
       const key = e.key.toLowerCase();
+
+      // Ctrl+K toggles Command Palette (unless a non-palette modal is blocking).
+      if (key === "k" && onToggleCommandPalette) {
+        if (hasOpenModal()) return;
+        e.preventDefault();
+        onToggleCommandPalette();
+        return;
+      }
+
+      if (hasOpenModal()) return;
 
       if (key === "f") {
         e.preventDefault();
@@ -80,5 +91,6 @@ export function useShellShortcuts({
     onSelectActivity,
     onSelectTemplates,
     onFocusSearch,
+    onToggleCommandPalette,
   ]);
 }

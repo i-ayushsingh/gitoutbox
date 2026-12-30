@@ -6,9 +6,10 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
-use crate::db::{Db, QueueItem, QueueItemContext};
+use crate::db::{Db, NewExecutionAttempt, QueueItem, QueueItemContext};
+use crate::snapshot_store::SnapshotStore;
 use crate::ExecutionLocks;
-use gitoutbox_core::{executor, git as core_git};
+use gitoutbox_core::{executor, git as core_git, snapshot_exec};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Operation {
@@ -163,6 +164,13 @@ fn preflight(
         .map_err(|e| format!("Path validation failed: {e}"))?;
 
     if operation == Operation::Commit {
+        // Snapshot-backed drafts execute via execute_snapshot_item (isolated temp index).
+        if let Ok(Some(snap_id)) = db.get_queue_item_snapshot_id(item.id) {
+            return Err(format!(
+                "SNAPSHOT_STORE_REQUIRED: Item {} is protected by immutable snapshot #{snap_id}. Use isolated snapshot execution (never live working-tree fallback).",
+                item.id
+            ));
+        }
         let expected = db
             .get_item_fingerprints(item.id)
             .map_err(|e| format!("Fingerprint state query failed: {e}"))?;
@@ -361,6 +369,262 @@ pub fn execute_item(
     item_id: i64,
     repository_path: &str,
 ) -> Result<String, String> {
+    execute_item_with_store(db, locks, None, item_id, repository_path)
+}
+
+fn new_idempotency_key(item_id: i64) -> String {
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    format!("item-{item_id}-{}-{}", crate::now_secs(), n)
+}
+
+/// Execute a snapshot-backed draft strictly from verified immutable snapshot blobs
+/// using an isolated temporary Git index (Phase 5E). Never reads current disk contents.
+fn execute_snapshot_item(
+    db: &Db,
+    store: &SnapshotStore,
+    context: &QueueItemContext,
+    repository_path: &str,
+    mode: &str,
+) -> Result<String, String> {
+    let item_id = context.item.id;
+    let repo_id = context.repository.id;
+    let repo_root = identity_path(context, repository_path)?;
+
+    let snapshot = db
+        .get_snapshot_for_item(item_id)
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| "Snapshot reference missing from database.".to_string())?;
+    let snap_files = db
+        .get_snapshot_files(snapshot.id)
+        .map_err(|e| e.to_string())?;
+
+    let attempt_id = db
+        .create_execution_attempt(NewExecutionAttempt {
+            idempotency_key: &new_idempotency_key(item_id),
+            queue_item_id: Some(item_id),
+            delivery_job_id: None,
+            repository_id: repo_id,
+            target_branch: &context.item.target_branch,
+            snapshot_id: Some(snapshot.id),
+            snapshot_revision: Some(snapshot.revision),
+            expected_parent_head: snapshot.base_head.as_deref(),
+        })
+        .map_err(|e| format!("Failed creating durable execution attempt: {e}"))?;
+
+    db.begin_execution(item_id).map_err(|e| e.to_string())?;
+    event(
+        db,
+        repo_id,
+        Some(item_id),
+        "execution_started",
+        &format!("Snapshot execution started (rev {})", snapshot.revision),
+    );
+
+    // Load & SHA-256 verify every snapshot blob before touching Git.
+    let mut loaded_blobs: Vec<Option<Vec<u8>>> = Vec::with_capacity(snap_files.len());
+    for f in &snap_files {
+        if f.change_type == "deleted" {
+            loaded_blobs.push(None);
+            continue;
+        }
+        let Some(sha) = f.sha256.as_deref() else {
+            let msg = format!(
+                "Snapshot file '{}' has no blob reference. Revise the snapshot before executing.",
+                f.path
+            );
+            let _ = db.finish_attempt(
+                attempt_id,
+                "paused",
+                "no",
+                "no",
+                None,
+                Some("SNAPSHOT_UNAVAILABLE"),
+                Some(&msg),
+                Some("Revise the snapshot explicitly."),
+            );
+            return paused_error(db, repo_id, item_id, "snapshot_unavailable", msg);
+        };
+        match store.read_verified_blob(sha) {
+            Ok(bytes) => loaded_blobs.push(Some(bytes)),
+            Err(e) => {
+                let msg = format!("Snapshot integrity check failed for '{}': {e}", f.path);
+                let _ = db.finish_attempt(
+                    attempt_id,
+                    "paused",
+                    "no",
+                    "no",
+                    None,
+                    Some("SNAPSHOT_CORRUPTED"),
+                    Some(&msg),
+                    Some("Revise the snapshot explicitly to capture clean content."),
+                );
+                return paused_error(db, repo_id, item_id, "snapshot_corrupted", msg);
+            }
+        }
+    }
+
+    let entries: Vec<snapshot_exec::SnapshotCommitEntry<'_>> = snap_files
+        .iter()
+        .zip(loaded_blobs.iter())
+        .map(|(f, blob)| snapshot_exec::SnapshotCommitEntry {
+            path: &f.path,
+            original_path: f.original_path.as_deref(),
+            change_type: &f.change_type,
+            file_mode: &f.file_mode,
+            content: blob.as_deref(),
+        })
+        .collect();
+
+    let _ = db.update_attempt_phase(attempt_id, "staging", "no", "no");
+
+    let commit_result = snapshot_exec::materialize_and_commit_snapshot(
+        &repo_root,
+        &context.item.target_branch,
+        snapshot.base_head.as_deref(),
+        &context.item.commit_message,
+        &entries,
+        |parent_head, expected_tree| {
+            let _ = db.persist_pre_commit_head(item_id, parent_head);
+            db.mark_attempt_committing(attempt_id, parent_head, Some(expected_tree))
+                .map_err(|e| e.to_string())
+        },
+    );
+
+    let res = match commit_result {
+        Ok(ok) => ok,
+        Err(snapshot_exec::SnapshotCommitError::NotCreated { code, message }) => {
+            let _ = db.finish_attempt(
+                attempt_id,
+                "paused",
+                "no",
+                "no",
+                None,
+                Some(code),
+                Some(&message),
+                Some("Resolve the issue and retry; no commit was created."),
+            );
+            return paused_error(db, repo_id, item_id, "execution_failed", message);
+        }
+        Err(snapshot_exec::SnapshotCommitError::CreatedHookMismatch {
+            commit_hash,
+            message,
+            ..
+        }) => {
+            let _ = db.persist_commit_hash(item_id, &commit_hash);
+            let _ = db.finish_attempt(
+                attempt_id,
+                "paused",
+                "yes",
+                "no",
+                Some(&commit_hash),
+                Some("HOOK_MODIFIED_COMMIT"),
+                Some(&message),
+                Some("Inspect the created commit before pushing."),
+            );
+            return paused_commit_failure(
+                db,
+                repo_id,
+                item_id,
+                CommitFailure::Created {
+                    hash: commit_hash,
+                    reason: message,
+                },
+            );
+        }
+        Err(snapshot_exec::SnapshotCommitError::Uncertain { message, .. }) => {
+            let _ = db.finish_attempt(
+                attempt_id,
+                "uncertain",
+                "unknown",
+                "unknown",
+                None,
+                Some("COMMIT_UNCERTAIN"),
+                Some(&message),
+                Some("Inspect HEAD and resolve the uncertain attempt before retrying."),
+            );
+            return paused_commit_failure(db, repo_id, item_id, CommitFailure::Uncertain(message));
+        }
+    };
+
+    db.persist_commit_hash(item_id, &res.commit_hash)
+        .map_err(|e| {
+            format!(
+                "Commit created ({}) but failed persisting hash: {e}",
+                res.commit_hash
+            )
+        })?;
+    let _ = db.mark_attempt_committed(attempt_id, &res.commit_hash);
+    if let Some(warn) = res.index_warning.as_deref() {
+        let _ = db.add_activity_event(
+            "warning",
+            Some(repo_id),
+            Some(item_id),
+            "index_reconcile_warning",
+            warn,
+            None,
+        );
+    }
+    event(
+        db,
+        repo_id,
+        Some(item_id),
+        "commit_created",
+        &format!("Snapshot commit created: {}", res.commit_hash),
+    );
+
+    if requires_push(mode) {
+        let _ = db.update_attempt_phase(attempt_id, "pushing", "yes", "no");
+        if let Err(error) = push_one(db, repo_id, item_id, &repo_root, &res.commit_hash) {
+            let _ = db.set_push_pending(item_id, &res.commit_hash);
+            let _ = db.finish_attempt(
+                attempt_id,
+                "paused",
+                "yes",
+                "no",
+                Some(&res.commit_hash),
+                Some("PUSH_FAILED"),
+                Some(&error),
+                Some("Retry push-only without recommitting."),
+            );
+            let msg = format!(
+                "{error} Commit created: yes ({}). Pushed: no. Retry is push-only.",
+                res.commit_hash
+            );
+            error_event(db, repo_id, Some(item_id), "push_failed", &msg);
+            return Err(msg);
+        }
+    }
+
+    db.complete_execution(item_id, &res.commit_hash)
+        .map_err(|e| e.to_string())?;
+    let _ = db.finish_attempt(
+        attempt_id,
+        "completed",
+        "yes",
+        if requires_push(mode) { "yes" } else { "no" },
+        Some(&res.commit_hash),
+        None,
+        None,
+        None,
+    );
+    event(
+        db,
+        repo_id,
+        Some(item_id),
+        "completed",
+        &format!("Completed snapshot commit {}", res.commit_hash),
+    );
+    Ok(res.commit_hash)
+}
+
+pub fn execute_item_with_store(
+    db: &Db,
+    locks: &ExecutionLocks,
+    store: Option<&SnapshotStore>,
+    item_id: i64,
+    repository_path: &str,
+) -> Result<String, String> {
     let initial = db
         .get_queue_item_context(item_id)
         .map_err(|e| e.to_string())?;
@@ -485,6 +749,15 @@ pub fn execute_item(
             }
         }
     } else {
+        // Route snapshot-backed drafts through isolated temp-index execution (Phase 5E).
+        if let Ok(Some(_)) = db.get_queue_item_snapshot_id(item_id) {
+            let Some(snap_store) = store else {
+                return Err(format!(
+                    "SNAPSHOT_STORE_REQUIRED: Item {item_id} has an immutable snapshot and cannot fall back to working-tree execution."
+                ));
+            };
+            return execute_snapshot_item(db, snap_store, &context, repository_path, &mode);
+        }
         db.begin_execution(item_id).map_err(|e| e.to_string())?;
         event(
             db,
@@ -569,6 +842,16 @@ pub fn execute_batch(
     item_ids: &[i64],
     repository_path: &str,
 ) -> Result<Vec<(i64, String)>, String> {
+    execute_batch_with_store(db, locks, None, item_ids, repository_path)
+}
+
+pub fn execute_batch_with_store(
+    db: &Db,
+    locks: &ExecutionLocks,
+    store: Option<&SnapshotStore>,
+    item_ids: &[i64],
+    repository_path: &str,
+) -> Result<Vec<(i64, String)>, String> {
     if item_ids.is_empty() {
         return Ok(Vec::new());
     }
@@ -604,6 +887,42 @@ pub fn execute_batch(
                 "Item {item_id} is not executable (status: {})",
                 context.item.status
             ));
+        }
+        // Route snapshot-backed batch items through isolated temp-index execution (commit-only here; push happens once at end).
+        if let Ok(Some(_)) = db.get_queue_item_snapshot_id(item_id) {
+            let Some(snap_store) = store else {
+                return Err(format!(
+                    "SNAPSHOT_STORE_REQUIRED: Item {item_id} has an immutable snapshot and cannot fall back to working-tree execution."
+                ));
+            };
+            match execute_snapshot_item(db, snap_store, &context, repository_path, "commit_only") {
+                Ok(hash) => {
+                    if push_root.is_none() {
+                        push_root = Some(PathBuf::from(repository_path));
+                    }
+                    committed.push((item_id, hash));
+                    continue;
+                }
+                Err(reason) => {
+                    for remaining in item_ids.iter().skip(index + 1) {
+                        let _ = db.pause_execution(
+                            *remaining,
+                            "Batch stopped before execution; earlier snapshot item failed",
+                        );
+                    }
+                    for (committed_id, hash) in &committed {
+                        let _ = db.set_push_pending(*committed_id, hash);
+                    }
+                    error_event(
+                        db,
+                        first.repository.id,
+                        Some(item_id),
+                        "batch_item_failed",
+                        &reason,
+                    );
+                    return Err(reason);
+                }
+            }
         }
         db.begin_execution(item_id).map_err(|e| e.to_string())?;
         let preflight = match preflight(db, context.clone(), repository_path, Operation::Commit) {
@@ -726,5 +1045,316 @@ pub fn execute_batch(
             error_event(db, first.repository.id, None, "push_failed", &message);
             Err(message)
         }
+    }
+}
+
+/// Startup crash recovery across durable `execution_attempts` (Phase 5E).
+/// Inspects incomplete attempts using parent/tree/HEAD evidence (never message alone).
+pub fn reconcile_incomplete_attempts(db: &Db) -> Vec<String> {
+    let mut notes = Vec::new();
+    let Ok(attempts) = db.list_incomplete_attempts() else {
+        return notes;
+    };
+    for attempt in attempts {
+        let repo_path = match db.get_repository(attempt.repository_id) {
+            Ok(repo) => PathBuf::from(repo.path),
+            Err(_) => {
+                let msg =
+                    "Repository unavailable during crash recovery; manual verification required.";
+                let _ = db.finish_attempt(
+                    attempt.id,
+                    "uncertain",
+                    if attempt.phase == "pushing" || attempt.phase == "committed" {
+                        "yes"
+                    } else {
+                        "unknown"
+                    },
+                    if attempt.phase == "pushing" {
+                        "unknown"
+                    } else {
+                        "no"
+                    },
+                    None,
+                    Some("RECOVERY_REPO_UNAVAILABLE"),
+                    Some(msg),
+                    Some("Reconnect the repository and resolve the uncertain attempt."),
+                );
+                notes.push(format!(
+                    "Attempt #{} marked uncertain (repo unavailable)",
+                    attempt.id
+                ));
+                continue;
+            }
+        };
+
+        if attempt.phase == "preflight" || attempt.phase == "staging" {
+            // No `git commit` was spawned yet -> confirmed no commit.
+            let _ = db.finish_attempt(
+                attempt.id,
+                "paused",
+                "no",
+                "no",
+                None,
+                Some("INTERRUPTED_BEFORE_COMMIT"),
+                Some("Interrupted before commit started; no commit was created."),
+                Some("Safe to retry after verifying repository state."),
+            );
+            if let Some(item_id) = attempt.queue_item_id {
+                let _ = db.pause_execution(
+                    item_id,
+                    "Interrupted before commit started. Commit created: no. Pushed: no. Safe to retry.",
+                );
+            }
+            notes.push(format!(
+                "Attempt #{} recovered as no commit (phase={})",
+                attempt.id, attempt.phase
+            ));
+            continue;
+        }
+
+        if attempt.phase == "pushing" || attempt.phase == "committed" {
+            let hash = attempt.post_commit_head.clone();
+            let push_outcome = if attempt.phase == "pushing" {
+                "unknown"
+            } else {
+                "no"
+            };
+            let phase = if attempt.phase == "pushing" {
+                "uncertain"
+            } else {
+                "paused"
+            };
+            let msg = if attempt.phase == "pushing" {
+                "Process stopped during push; remote outcome is unknown. Commit is preserved locally."
+            } else {
+                "Commit completed before interruption; push or finalization remains pending."
+            };
+            let _ = db.finish_attempt(
+                attempt.id,
+                phase,
+                "yes",
+                push_outcome,
+                hash.as_deref(),
+                Some(if attempt.phase == "pushing" {
+                    "UNCERTAIN_PUSH"
+                } else {
+                    "INTERRUPTED_POST_COMMIT"
+                }),
+                Some(msg),
+                Some("Check remote state before retrying push. Do not recommit."),
+            );
+            if let (Some(item_id), Some(h)) = (attempt.queue_item_id, hash.as_deref()) {
+                let _ = db.set_push_pending(item_id, h);
+            }
+            notes.push(format!(
+                "Attempt #{} preserved commit ({:?}); push={push_outcome}",
+                attempt.id, hash
+            ));
+            continue;
+        }
+
+        // Phase == "committing": verify HEAD + tree + parent against durable evidence.
+        let head_now = executor::get_head_hash(&repo_path).ok();
+        let pre_head = attempt.pre_commit_head.as_deref();
+        let exp_tree = attempt.expected_commit_tree.as_deref();
+
+        match (head_now.as_deref(), pre_head, exp_tree) {
+            (Some(head), Some(pre), Some(tree)) if head != pre => {
+                let actual_tree = snapshot_exec::get_commit_tree(&repo_path, head).ok();
+                let actual_parent = snapshot_exec::get_commit_parent(&repo_path, head);
+                if actual_tree.as_deref() == Some(tree) && actual_parent.as_deref() == Some(pre) {
+                    // Confirmed commit matches expected tree and parent!
+                    let _ = db.finish_attempt(
+                        attempt.id,
+                        "committed",
+                        "yes",
+                        "no",
+                        Some(head),
+                        Some("RECOVERED_COMMIT"),
+                        Some("Recovered confirmed commit matching expected parent and tree."),
+                        Some("Commit is already created; resume push only if required."),
+                    );
+                    if let Some(item_id) = attempt.queue_item_id {
+                        let _ = db.set_push_pending(item_id, head);
+                    }
+                    notes.push(format!(
+                        "Attempt #{} confirmed committed ({head})",
+                        attempt.id
+                    ));
+                } else {
+                    // HEAD moved, but tree/parent does not match -> uncertain! Fail closed.
+                    let _ = db.finish_attempt(
+                        attempt.id,
+                        "uncertain",
+                        "unknown",
+                        "no",
+                        None,
+                        Some("UNCERTAIN_COMMIT_HEAD_MOVED"),
+                        Some("HEAD moved during crash recovery, but tree/parent do not match durable evidence."),
+                        Some("Inspect git log before resolving this uncertain attempt."),
+                    );
+                    if let Some(item_id) = attempt.queue_item_id {
+                        let _ = db.pause_execution(
+                            item_id,
+                            "Crash recovery found moved HEAD with mismatched tree. Commit created: unknown. Pushed: no. Inspect git log before retrying.",
+                        );
+                    }
+                    notes.push(format!(
+                        "Attempt #{} uncertain (HEAD moved, tree mismatch)",
+                        attempt.id
+                    ));
+                }
+            }
+            (Some(head), Some(pre), _) if head == pre => {
+                // HEAD did not move -> confirmed no commit.
+                let _ = db.finish_attempt(
+                    attempt.id,
+                    "paused",
+                    "no",
+                    "no",
+                    None,
+                    Some("INTERRUPTED_NO_COMMIT"),
+                    Some("HEAD matches pre_commit_head after restart; no commit was created."),
+                    Some("Safe to retry."),
+                );
+                if let Some(item_id) = attempt.queue_item_id {
+                    let _ = db.pause_execution(
+                        item_id,
+                        "Restart confirmed HEAD did not advance. Commit created: no. Pushed: no. Safe to retry.",
+                    );
+                }
+                notes.push(format!(
+                    "Attempt #{} recovered as no commit (HEAD unchanged)",
+                    attempt.id
+                ));
+            }
+            _ => {
+                let _ = db.finish_attempt(
+                    attempt.id,
+                    "uncertain",
+                    "unknown",
+                    "unknown",
+                    None,
+                    Some("UNCERTAIN_RECOVERY"),
+                    Some("Could not verify repository HEAD after restart."),
+                    Some("Inspect the repository manually before resolving this attempt."),
+                );
+                notes.push(format!(
+                    "Attempt #{} marked uncertain (HEAD unreadable)",
+                    attempt.id
+                ));
+            }
+        }
+    }
+    notes
+}
+
+/// Resolve an uncertain execution attempt explicitly by user decision.
+/// Enforces outcome safety invariants and preserves historical error evidence.
+pub fn resolve_uncertain_attempt(
+    db: &Db,
+    attempt_id: i64,
+    resolution: &str,
+    commit_hash: Option<&str>,
+) -> Result<(), String> {
+    let attempt = db
+        .get_execution_attempt(attempt_id)
+        .map_err(|e| e.to_string())?;
+    let preserve_history = |note: &str| -> String {
+        match attempt.sanitized_error.as_deref().filter(|s| !s.is_empty()) {
+            Some(prev) => format!("{prev} | Resolution: {note}"),
+            None => format!("Resolution: {note}"),
+        }
+    };
+    match resolution {
+        "confirm_committed" => {
+            let hash = commit_hash
+                .filter(|h| !h.trim().is_empty())
+                .or(attempt.post_commit_head.as_deref())
+                .ok_or_else(|| "A commit OID is required to confirm a commit.".to_string())?;
+            let note = preserve_history(&format!("Manually confirmed commit {hash} exists."));
+            db.finish_attempt(
+                attempt_id,
+                "committed",
+                "yes",
+                attempt.push_outcome.as_str(),
+                Some(hash),
+                attempt.error_code.as_deref(),
+                Some(&note),
+                Some("Verify remote state before pushing; do not recommit."),
+            )
+            .map_err(|e| e.to_string())?;
+            if let Some(item_id) = attempt.queue_item_id {
+                let _ = db.set_push_pending(item_id, hash);
+            }
+            Ok(())
+        }
+        "confirm_not_committed" => {
+            // SAFETY INVARIANT (Phase 5J 2A): a confirmed commit MUST NEVER be downgraded to no commit!
+            if attempt.commit_outcome == "yes" || attempt.post_commit_head.is_some() {
+                return Err(
+                    "CANNOT_DOWNGRADE_CONFIRMED_COMMIT: This attempt already has a confirmed commit. Never mark a confirmed commit as 'no commit' (prevents duplicate commits). Check remote state or pause for review instead."
+                        .to_string(),
+                );
+            }
+            let note = preserve_history("Manually confirmed no commit was created; safe to retry.");
+            db.finish_attempt(
+                attempt_id,
+                "paused",
+                "no",
+                "no",
+                None,
+                attempt.error_code.as_deref(),
+                Some(&note),
+                Some("Review draft and retry scheduling."),
+            )
+            .map_err(|e| e.to_string())?;
+            if let Some(item_id) = attempt.queue_item_id {
+                let _ = db.pause_execution(
+                    item_id,
+                    "Resolved manually: no commit created. Commit created: no. Pushed: no. Safe to retry.",
+                );
+            }
+            Ok(())
+        }
+        "confirm_pushed" => {
+            let hash = commit_hash
+                .filter(|h| !h.trim().is_empty())
+                .or(attempt.post_commit_head.as_deref())
+                .ok_or_else(|| "MISSING_COMMIT_OID: A verified commit OID is required to confirm push delivery.".to_string())?;
+            let note = preserve_history(&format!(
+                "Manually confirmed commit {hash} is present on remote."
+            ));
+            db.finish_attempt(
+                attempt_id,
+                "completed",
+                "yes",
+                "yes",
+                Some(hash),
+                attempt.error_code.as_deref(),
+                Some(&note),
+                None,
+            )
+            .map_err(|e| e.to_string())?;
+            if let Some(item_id) = attempt.queue_item_id {
+                let _ = db.complete_execution(item_id, hash);
+            }
+            Ok(())
+        }
+        "dismiss" => {
+            let note = preserve_history("Attempt paused after manual review.");
+            db.finish_attempt(
+                attempt_id,
+                "paused",
+                &attempt.commit_outcome,
+                &attempt.push_outcome,
+                attempt.post_commit_head.as_deref(),
+                attempt.error_code.as_deref(),
+                Some(&note),
+                attempt.recovery_hint.as_deref(),
+            )
+            .map_err(|e| e.to_string())
+        }
+        other => Err(format!("Unsupported resolution action: '{other}'")),
     }
 }

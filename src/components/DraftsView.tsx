@@ -1,23 +1,58 @@
-import { useMemo, useState } from "react";
 import {
-  Pencil,
-  Trash2,
-  FileText,
-  Layers,
+  AlertTriangle,
+  ArrowRight,
   CalendarClock,
   Check,
-  RotateCcw,
-  Play,
-  AlertTriangle,
-  Search,
-  ChevronDown,
-  ChevronUp,
-  Copy,
-  GitBranch,
   Clock,
+  Copy,
+  Eye,
+  FileText,
+  GitBranch,
+  Layers,
+  MoreHorizontal,
+  Pencil,
+  Play,
+  RefreshCw,
+  RotateCcw,
+  Search,
+  Trash2,
+  X,
 } from "lucide-react";
-import { type QueueItem, api } from "../lib/ipc";
-import { EmptyState, Button, Badge } from "./ui";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { useAppearance } from "../design-system/themes/themeEngine";
+import {
+  formatDateTime,
+  formatStatusLabel,
+  isAttentionStatus,
+  isPushPendingStatus,
+  type TimeFormatPref,
+} from "../features/scheduling/scheduleUtils";
+import { SnapshotPanel } from "../features/snapshots/SnapshotPanel";
+import { api, type QueueItem, type SnapshotState } from "../lib/ipc";
+import { cn } from "../lib/utils";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+  Badge,
+  Button,
+  Checkbox,
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+  EmptyState,
+  ErrorState,
+  IconButton,
+  Input,
+  LoadingState,
+} from "./ui";
 
 type StatusTab =
   "all" | "pending" | "scheduled" | "executing" | "completed" | "failed" | "skipped" | "archived";
@@ -67,9 +102,44 @@ function getDateGroup(epoch: number | null): string {
   return "Upcoming";
 }
 
+function statusBadgeVariant(status: string): "neutral" | "info" | "success" | "warning" | "error" {
+  switch (status) {
+    case "Completed":
+      return "success";
+    case "Scheduled":
+    case "Running":
+    case "PushPending":
+      return "info";
+    case "Paused":
+    case "Failed":
+      return "error";
+    case "Draft":
+      return "neutral";
+    default:
+      return "warning";
+  }
+}
+
+function formatTimestamp(epoch: number | null, timeFormat: TimeFormatPref = "system"): string {
+  if (!epoch) return "Unscheduled";
+  return formatDateTime(epoch, timeFormat);
+}
+
+function getExcerpt(commitMessage: string): string {
+  const lines = commitMessage.replaceAll("\r\n", "\n").split("\n").slice(1);
+  const body = lines.join(" ").trim();
+  return body;
+}
+
 export function DraftsView({
   items,
   repoPath,
+  loading = false,
+  error = null,
+  onRefresh,
+  onOpenChanges,
+  onOpenBatchBuilder,
+  onInspectFile,
   onQueueChanged,
   onEdit,
   onRemove,
@@ -80,6 +150,12 @@ export function DraftsView({
 }: {
   items: QueueItem[];
   repoPath: string;
+  loading?: boolean;
+  error?: string | null;
+  onRefresh?: () => void;
+  onOpenChanges?: () => void;
+  onOpenBatchBuilder?: () => void;
+  onInspectFile?: (path: string) => void;
   onQueueChanged: () => void;
   onEdit: (item: QueueItem) => void;
   onRemove: (id: number) => void;
@@ -88,15 +164,50 @@ export function DraftsView({
   onReturnToDraft: (id: number) => void;
   onRunNow: (id: number) => void;
 }) {
+  const { timeFormat } = useAppearance();
   const [activeTab, setActiveTab] = useState<StatusTab>("all");
   const [searchQuery, setSearchQuery] = useState("");
   const [selectedIds, setSelectedIds] = useState<Set<number>>(new Set());
-  const [expandedId, setExpandedId] = useState<number | null>(null);
+  const [inspectedId, setInspectedId] = useState<number | null>(null);
   const [copiedExport, setCopiedExport] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<
+    { mode: "single"; item: QueueItem } | { mode: "bulk"; items: QueueItem[] } | null
+  >(null);
+  const [deleting, setDeleting] = useState(false);
+  const [isWide, setIsWide] = useState(true);
+  const containerRef = useRef<HTMLDivElement | null>(null);
 
-  // Status Counts
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const update = () => {
+      const w = el.getBoundingClientRect().width;
+      if (w > 0) setIsWide(w >= 920);
+    };
+    update();
+    const ro = new ResizeObserver(update);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
+  // Reconcile selection & inspected item when items list changes (e.g. repo switch or delete).
+  useEffect(() => {
+    const validIds = new Set(items.map((i) => i.id));
+    setSelectedIds((prev) => {
+      let changed = false;
+      const next = new Set<number>();
+      for (const id of prev) {
+        if (validIds.has(id)) next.add(id);
+        else changed = true;
+      }
+      return changed ? next : prev;
+    });
+    setInspectedId((prev) => (prev && validIds.has(prev) ? prev : null));
+  }, [items]);
+
   const counts = useMemo(() => {
-    const map = {
+    const map: Record<StatusTab, number> = {
       all: items.length,
       pending: 0,
       scheduled: 0,
@@ -107,45 +218,60 @@ export function DraftsView({
       archived: 0,
     };
     for (const item of items) {
-      const g = getItemStatusGroup(item.status);
-      map[g] = (map[g] || 0) + 1;
+      map[getItemStatusGroup(item.status)] += 1;
     }
     return map;
   }, [items]);
 
-  // Filtered items
   const filteredItems = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return items.filter((item) => {
-      const group = getItemStatusGroup(item.status);
-      if (activeTab !== "all" && group !== activeTab) {
-        return false;
-      }
-      if (q) {
-        const matchMsg =
-          item.commit_message.toLowerCase().includes(q) || item.title.toLowerCase().includes(q);
-        const matchBranch = item.target_branch.toLowerCase().includes(q);
-        const matchHash = item.commit_hash?.toLowerCase().includes(q) || false;
-        const matchFile = item.files.some((f) => f.path.toLowerCase().includes(q));
-        return matchMsg || matchBranch || matchHash || matchFile;
-      }
-      return true;
+      if (activeTab !== "all" && getItemStatusGroup(item.status) !== activeTab) return false;
+      if (!q) return true;
+      return (
+        item.commit_message.toLowerCase().includes(q) ||
+        item.title.toLowerCase().includes(q) ||
+        item.target_branch.toLowerCase().includes(q) ||
+        (item.commit_hash?.toLowerCase().includes(q) ?? false) ||
+        item.files.some((f) => f.path.toLowerCase().includes(q))
+      );
     });
   }, [items, activeTab, searchQuery]);
 
-  // Date Grouping
   const groupedItems = useMemo(() => {
     const map = new Map<string, QueueItem[]>();
     for (const item of filteredItems) {
       const group = getDateGroup(item.scheduled_time);
-      if (!map.has(group)) map.set(group, []);
-      map.get(group)!.push(item);
+      const list = map.get(group) ?? [];
+      list.push(item);
+      map.set(group, list);
     }
     return map;
   }, [filteredItems]);
 
+  const inspectedItem = useMemo(
+    () => (inspectedId == null ? null : (items.find((i) => i.id === inspectedId) ?? null)),
+    [items, inspectedId],
+  );
+
+  const selectedItems = useMemo(
+    () => items.filter((i) => selectedIds.has(i.id)),
+    [items, selectedIds],
+  );
+
   const allVisibleSelected =
     filteredItems.length > 0 && filteredItems.every((i) => selectedIds.has(i.id));
+
+  const allSelectedAreDrafts =
+    selectedItems.length > 0 && selectedItems.every((i) => i.status === "Draft");
+
+  const executableSelectedItems = useMemo(
+    () =>
+      selectedItems.filter(
+        (i) => i.status === "Scheduled" || i.status === "Paused" || i.status === "PushPending",
+      ),
+    [selectedItems],
+  );
 
   const toggleSelect = (id: number) => {
     setSelectedIds((prev) => {
@@ -156,50 +282,43 @@ export function DraftsView({
     });
   };
 
-  const selectAllVisible = () => {
-    if (allVisibleSelected) {
-      setSelectedIds(new Set());
-    } else {
-      setSelectedIds(new Set(filteredItems.map((i) => i.id)));
-    }
+  const toggleSelectAllVisible = () => {
+    if (allVisibleSelected) setSelectedIds(new Set());
+    else setSelectedIds(new Set(filteredItems.map((i) => i.id)));
   };
 
-  const selectedItems = useMemo(
-    () => items.filter((i) => selectedIds.has(i.id)),
-    [items, selectedIds],
-  );
-
-  const allSelectedAreDrafts = useMemo(
-    () => selectedItems.length > 0 && selectedItems.every((i) => i.status === "Draft"),
-    [selectedItems],
-  );
-
-  const executableSelectedItems = useMemo(
-    () =>
-      selectedItems.filter(
-        (i) => i.status === "Scheduled" || i.status === "Paused" || i.status === "PushPending",
-      ),
-    [selectedItems],
-  );
-
-  const handleBulkDelete = async () => {
-    if (selectedItems.length === 0) return;
-    const confirmed = window.confirm(
-      `Delete ${selectedItems.length} selected queue item${selectedItems.length === 1 ? "" : "s"}? This cannot be undone.`,
-    );
-    if (!confirmed) return;
+  const confirmDelete = async () => {
+    if (!deleteTarget || deleting) return;
+    setDeleting(true);
+    setActionError(null);
     try {
-      await Promise.all(selectedItems.map((i) => api.removeQueueItem(i.id)));
-      setSelectedIds(new Set());
-      onQueueChanged();
+      if (deleteTarget.mode === "single") {
+        onRemove(deleteTarget.item.id);
+        setSelectedIds((prev) => {
+          const next = new Set(prev);
+          next.delete(deleteTarget.item.id);
+          return next;
+        });
+        if (inspectedId === deleteTarget.item.id) setInspectedId(null);
+      } else {
+        await Promise.all(deleteTarget.items.map((i) => api.removeQueueItem(i.id)));
+        setSelectedIds(new Set());
+        if (inspectedId && deleteTarget.items.some((i) => i.id === inspectedId)) {
+          setInspectedId(null);
+        }
+        onQueueChanged();
+      }
+      setDeleteTarget(null);
     } catch (e) {
-      console.error(e);
-      window.alert(`Failed to delete selected items: ${String(e)}`);
+      setActionError(`Failed to delete draft: ${String(e)}`);
+    } finally {
+      setDeleting(false);
     }
   };
 
   const handleBulkRunNow = async () => {
     if (executableSelectedItems.length === 0) return;
+    setActionError(null);
     const errors: string[] = [];
     for (const item of executableSelectedItems) {
       try {
@@ -210,392 +329,747 @@ export function DraftsView({
     }
     setSelectedIds(new Set());
     onQueueChanged();
-    if (errors.length > 0) {
-      window.alert(`Some items failed to run:\n${errors.join("\n")}`);
-    }
+    if (errors.length > 0) setActionError(`Some items failed to run: ${errors.join("; ")}`);
   };
 
   const handleBulkExport = () => {
-    const data = JSON.stringify(selectedItems, null, 2);
-    navigator.clipboard.writeText(data);
+    void navigator.clipboard.writeText(JSON.stringify(selectedItems, null, 2));
     setCopiedExport(true);
     setTimeout(() => setCopiedExport(false), 1200);
   };
 
+  const visibleTabs: { id: StatusTab; label: string; count: number }[] = [
+    { id: "all", label: "All", count: counts.all },
+    { id: "pending", label: "Drafts", count: counts.pending },
+    { id: "scheduled", label: "Scheduled", count: counts.scheduled },
+    { id: "executing", label: "Executing", count: counts.executing },
+    { id: "failed", label: "Attention", count: counts.failed },
+    { id: "completed", label: "Completed", count: counts.completed },
+    { id: "skipped", label: "Skipped", count: counts.skipped },
+  ];
+
+  const inspectorNode = inspectedItem ? (
+    <DraftInspector
+      item={inspectedItem}
+      overlay={!isWide}
+      onClose={() => setInspectedId(null)}
+      onEdit={() => onEdit(inspectedItem)}
+      onDelete={() => setDeleteTarget({ mode: "single", item: inspectedItem })}
+      onSchedule={() => onSchedule([inspectedItem])}
+      onReschedule={() => onReschedule(inspectedItem)}
+      onReturnToDraft={() => onReturnToDraft(inspectedItem.id)}
+      onRunNow={() => onRunNow(inspectedItem.id)}
+      onInspectFile={onInspectFile}
+    />
+  ) : null;
+
+  if (loading && items.length === 0) {
+    return (
+      <div className="flex h-full items-center justify-center rounded-[var(--radius-panel)] border border-[var(--color-border-subtle)] bg-[var(--color-panel)]">
+        <LoadingState label="Loading drafts…" rows={6} />
+      </div>
+    );
+  }
+
+  if (error && items.length === 0) {
+    return (
+      <div className="flex h-full items-center justify-center rounded-[var(--radius-panel)] border border-[var(--color-border-subtle)] bg-[var(--color-panel)]">
+        <ErrorState title="Unable to load drafts" message={error} onRetry={onRefresh} />
+      </div>
+    );
+  }
+
   if (items.length === 0) {
     return (
-      <EmptyState
-        icon={Layers}
-        title="No commit items in queue"
-        hint="Select changed files in the Changes tab to create your first commit draft."
-      />
+      <div className="flex h-full flex-col items-center justify-center rounded-[var(--radius-panel)] border border-[var(--color-border-subtle)] bg-[var(--color-panel)] px-6">
+        <EmptyState
+          icon={Layers}
+          title="No drafts yet"
+          hint="Select changed files in Changes to compose a single commit draft or organize multiple commits in the visual builder."
+          action={
+            <div className="flex flex-wrap items-center justify-center gap-2">
+              {onOpenChanges && (
+                <Button variant="primary" size="sm" onClick={onOpenChanges}>
+                  Browse changes
+                </Button>
+              )}
+              {onOpenBatchBuilder && (
+                <Button variant="outline" size="sm" onClick={onOpenBatchBuilder}>
+                  Open commit builder
+                </Button>
+              )}
+            </div>
+          }
+        />
+      </div>
     );
   }
 
   return (
-    <div className="flex h-full flex-col bg-[var(--color-bg)] select-none">
-      {/* Top Status Tabs Navigation */}
-      <header className="flex shrink-0 items-center justify-between border-b border-[var(--color-border)] px-4 py-2 bg-[var(--color-surface)] overflow-x-auto gap-2">
-        <div className="flex items-center gap-1">
-          {(
-            [
-              { id: "all", label: "All", count: counts.all },
-              { id: "pending", label: "Pending", count: counts.pending },
-              { id: "scheduled", label: "Scheduled", count: counts.scheduled },
-              { id: "executing", label: "Executing", count: counts.executing },
-              { id: "completed", label: "Completed", count: counts.completed },
-              { id: "failed", label: "Failed", count: counts.failed },
-              { id: "skipped", label: "Skipped", count: counts.skipped },
-            ] as const
-          ).map(({ id, label, count }) => (
-            <button
-              key={id}
-              onClick={() => {
-                setActiveTab(id);
-                setSelectedIds(new Set());
-              }}
-              className={`flex items-center gap-1.5 rounded-[var(--radius-control)] px-2.5 py-1 text-xs font-semibold transition-all cursor-pointer ${
-                activeTab === id
-                  ? "bg-[var(--color-surface-2)] text-[var(--color-text)] border border-[var(--color-border-strong)] shadow-sm"
-                  : "text-[var(--color-muted)] hover:text-[var(--color-text)] hover:bg-[var(--color-surface-2)]"
-              }`}
-            >
-              <span>{label}</span>
-              {count > 0 && (
-                <span
-                  className={`rounded-full px-1.5 py-0.2 text-[10px] ${
-                    activeTab === id
-                      ? "bg-[var(--color-accent)] text-[var(--color-accent-fg)]"
-                      : "bg-[var(--color-surface-2)] text-[var(--color-faint)] border border-[var(--color-border)]"
-                  }`}
-                >
-                  {count}
-                </span>
-              )}
-            </button>
-          ))}
-        </div>
-
-        {/* Search Bar & Select All */}
-        <div className="flex items-center gap-2">
-          {filteredItems.length > 0 && (
-            <button
-              onClick={selectAllVisible}
-              className="rounded-[var(--radius-control)] px-2 py-1 text-xs text-[var(--color-muted)] hover:text-[var(--color-text)] hover:bg-[var(--color-surface-2)] cursor-pointer"
-            >
-              {allVisibleSelected ? "Deselect all" : "Select all"}
-            </button>
-          )}
-          <div className="relative">
-            <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-[var(--color-faint)]" />
-            <input
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Search queue (message, file, hash)..."
-              className="w-56 rounded-[var(--radius-control)] border border-[var(--color-border)] bg-[var(--color-surface-2)] py-1 pl-8 pr-3 text-xs outline-none placeholder:text-[var(--color-faint)] focus:border-[var(--color-border-strong)]"
-            />
-          </div>
-        </div>
-      </header>
-
-      {/* Bulk Action Toolbar */}
-      {selectedIds.size > 0 && (
-        <div className="flex shrink-0 items-center justify-between border-b border-[var(--color-border)] bg-[color-mix(in_srgb,var(--color-accent)_10%,transparent)] px-4 py-2 text-xs text-[var(--color-accent)] animate-fadeIn">
-          <div className="flex items-center gap-2 font-semibold">
-            <Check className="h-4 w-4" />
-            <span>
-              {selectedIds.size} draft{selectedIds.size === 1 ? "" : "s"} selected
-            </span>
-          </div>
-          <div className="flex items-center gap-2">
-            <Button
-              variant="primary"
-              disabled={!allSelectedAreDrafts}
-              onClick={() => {
-                onSchedule(selectedItems);
-                setSelectedIds(new Set());
-              }}
-            >
-              <CalendarClock className="h-3.5 w-3.5" /> Schedule Selected
-            </Button>
-            <Button
-              variant="default"
-              disabled={executableSelectedItems.length === 0}
-              onClick={handleBulkRunNow}
-              title={
-                executableSelectedItems.length === 0
-                  ? "Select Scheduled, Paused, or PushPending items to run"
-                  : undefined
-              }
-            >
-              <Play className="h-3.5 w-3.5 text-[var(--color-accent)]" /> Run Now
-            </Button>
-            <Button variant="default" onClick={handleBulkExport}>
-              <Copy className="h-3.5 w-3.5" /> {copiedExport ? "Copied!" : "Export"}
-            </Button>
-            <Button variant="danger" onClick={handleBulkDelete}>
-              <Trash2 className="h-3.5 w-3.5" /> Delete Selected
-            </Button>
-            <button
-              onClick={() => setSelectedIds(new Set())}
-              className="text-[11px] text-[var(--color-muted)] hover:text-[var(--color-text)] underline cursor-pointer ml-2"
-            >
-              Clear
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* Main Queue Timeline Content */}
-      <div className="flex-1 overflow-y-auto p-4 pb-20">
-        {filteredItems.length === 0 ? (
-          <EmptyState
-            icon={Layers}
-            title="No items in this queue view"
-            hint="Try selecting another status tab above or clearing your search filter."
-          />
-        ) : (
-          <div className="max-w-4xl mx-auto flex flex-col gap-6">
-            {["Today", "Tomorrow", "This Week", "Earlier", "Pending Schedule", "Upcoming"].map(
-              (groupName) => {
-                const groupItems = groupedItems.get(groupName);
-                if (!groupItems || groupItems.length === 0) return null;
-
-                return (
-                  <div key={groupName} className="animate-fadeIn">
-                    <div className="sticky top-0 z-10 mb-3 border-b border-[var(--color-border)] bg-[var(--color-bg)] pb-1 text-[11px] font-bold uppercase tracking-wider text-[var(--color-faint)]">
-                      {groupName} ({groupItems.length})
-                    </div>
-                    <div className="flex flex-col gap-2">
-                      {groupItems.map((item) => (
-                        <QueueItemCard
-                          key={item.id}
-                          item={item}
-                          isSelected={selectedIds.has(item.id)}
-                          isExpanded={expandedId === item.id}
-                          onToggleSelect={() => toggleSelect(item.id)}
-                          onToggleExpand={() =>
-                            setExpandedId(expandedId === item.id ? null : item.id)
-                          }
-                          onEdit={() => onEdit(item)}
-                          onSchedule={() => onSchedule([item])}
-                          onReschedule={() => onReschedule(item)}
-                          onRunNow={() => onRunNow(item.id)}
-                          onReturnToDraft={() => onReturnToDraft(item.id)}
-                          onDelete={() => onRemove(item.id)}
-                        />
-                      ))}
-                    </div>
-                  </div>
-                );
-              },
+    <div ref={containerRef} className="relative flex h-full min-h-0 gap-3">
+      {/* Contained Drafts Workspace Panel */}
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-[var(--radius-panel)] border border-[var(--color-border-subtle)] bg-[var(--color-panel)] shadow-[var(--shadow-panel)]">
+        {/* Header Bar */}
+        <header className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--color-border-subtle)] bg-[var(--color-surface)] px-4 py-2.5">
+          <div className="flex min-w-0 items-center gap-2.5">
+            <h2 className="text-[15px] font-semibold tracking-[-0.01em] text-[var(--color-text)]">
+              Drafts &amp; Queue
+            </h2>
+            <Badge variant="neutral" className="tabular-nums">
+              {items.length}
+            </Badge>
+            {counts.failed > 0 && (
+              <Badge variant="error" className="tabular-nums">
+                {counts.failed === 1 ? "1 needs attention" : `${counts.failed} need attention`}
+              </Badge>
             )}
           </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="relative w-52">
+              <Search
+                className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-[var(--color-tertiary)]"
+                aria-hidden="true"
+              />
+              <Input
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Search message or path…"
+                aria-label="Search drafts"
+                className="h-8 pl-8 text-[12px]"
+              />
+            </div>
+            {onOpenBatchBuilder && (
+              <Button variant="outline" size="sm" className="h-8" onClick={onOpenBatchBuilder}>
+                <Layers className="size-3.5" aria-hidden="true" />
+                Commit builder
+              </Button>
+            )}
+            {counts.pending > 0 && (
+              <Button
+                variant="primary"
+                size="sm"
+                className="h-8"
+                onClick={() => onSchedule(items.filter((i) => i.status === "Draft"))}
+              >
+                <CalendarClock className="size-3.5" aria-hidden="true" />
+                Schedule drafts
+              </Button>
+            )}
+            {onRefresh && (
+              <IconButton label="Refresh drafts" size="icon-sm" onClick={onRefresh}>
+                <RefreshCw className="size-3.5" aria-hidden="true" />
+              </IconButton>
+            )}
+          </div>
+        </header>
+
+        {/* Status Filter Strip */}
+        <div
+          role="tablist"
+          aria-label="Draft status filter"
+          className="flex shrink-0 items-center gap-1 overflow-x-auto border-b border-[var(--color-border-subtle)] bg-[var(--color-surface)] px-3 py-1.5"
+        >
+          {visibleTabs.map((t) => {
+            const active = activeTab === t.id;
+            return (
+              <button
+                key={t.id}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                onClick={() => setActiveTab(t.id)}
+                className={cn(
+                  "inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-[7px] px-2.5 py-1 text-[12px] font-medium transition-colors",
+                  active
+                    ? "bg-[var(--color-control)] text-[var(--color-text)] shadow-[var(--surface-highlight)]"
+                    : "text-[var(--color-secondary)] hover:bg-[var(--color-hover)] hover:text-[var(--color-text)]",
+                )}
+              >
+                <span>{t.label}</span>
+                <span className="font-[family-name:var(--font-mono)] text-[10px] text-[var(--color-tertiary)] tabular-nums">
+                  {t.count}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+
+        {/* Inline Bulk Selection Bar */}
+        {selectedItems.length > 0 && (
+          <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--color-border-subtle)] bg-[color-mix(in_srgb,var(--color-accent)_10%,var(--color-surface))] px-4 py-2">
+            <div className="flex items-center gap-2 text-[12px] font-medium text-[var(--color-text)]">
+              <span className="tabular-nums">{selectedItems.length} selected</span>
+              <button
+                type="button"
+                onClick={() => setSelectedIds(new Set())}
+                className="cursor-pointer text-[11px] font-normal text-[var(--color-secondary)] hover:text-[var(--color-text)] hover:underline"
+              >
+                Clear
+              </button>
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5">
+              {allSelectedAreDrafts && (
+                <Button
+                  variant="primary"
+                  size="sm"
+                  className="h-7"
+                  onClick={() => onSchedule(selectedItems)}
+                >
+                  <CalendarClock className="size-3.5" aria-hidden="true" />
+                  Schedule selected
+                </Button>
+              )}
+              {executableSelectedItems.length > 0 && (
+                <Button variant="outline" size="sm" className="h-7" onClick={handleBulkRunNow}>
+                  <Play className="size-3.5" aria-hidden="true" />
+                  Run now
+                </Button>
+              )}
+              <Button variant="outline" size="sm" className="h-7" onClick={handleBulkExport}>
+                {copiedExport ? (
+                  <Check className="size-3.5 text-[var(--color-success)]" aria-hidden="true" />
+                ) : (
+                  <Copy className="size-3.5" aria-hidden="true" />
+                )}
+                {copiedExport ? "Copied" : "Export JSON"}
+              </Button>
+              <Button
+                variant="destructive"
+                size="sm"
+                className="h-7"
+                onClick={() => setDeleteTarget({ mode: "bulk", items: selectedItems })}
+              >
+                <Trash2 className="size-3.5" aria-hidden="true" />
+                Delete
+              </Button>
+            </div>
+          </div>
         )}
+
+        {actionError && (
+          <div
+            role="alert"
+            className="flex shrink-0 items-center justify-between gap-2 border-b border-[color-mix(in_srgb,var(--color-error)_30%,transparent)] bg-[color-mix(in_srgb,var(--color-error)_10%,var(--color-surface))] px-4 py-2 text-[12px] text-[var(--color-error)]"
+          >
+            <div className="flex items-center gap-2">
+              <AlertTriangle className="size-3.5 shrink-0" aria-hidden="true" />
+              <span>{actionError}</span>
+            </div>
+            <IconButton label="Dismiss error" size="icon-sm" onClick={() => setActionError(null)}>
+              <X className="size-3.5" aria-hidden="true" />
+            </IconButton>
+          </div>
+        )}
+
+        {/* Select-all subheader */}
+        {filteredItems.length > 0 && (
+          <div className="flex shrink-0 items-center justify-between border-b border-[var(--color-border-subtle)] bg-[var(--color-workspace)] px-4 py-1.5 text-[11px] text-[var(--color-secondary)]">
+            <div className="inline-flex items-center gap-2">
+              <Checkbox
+                id="drafts-select-visible"
+                checked={allVisibleSelected}
+                onCheckedChange={toggleSelectAllVisible}
+                aria-label="Select all visible drafts"
+              />
+              <label htmlFor="drafts-select-visible" className="cursor-pointer">
+                Select visible ({filteredItems.length})
+              </label>
+            </div>
+            <span className="text-[var(--color-tertiary)]">Click a row to inspect</span>
+          </div>
+        )}
+
+        {/* Draft Rows List */}
+        <div className="min-h-0 flex-1 overflow-y-auto">
+          {filteredItems.length === 0 ? (
+            <div className="flex h-full items-center justify-center p-6">
+              <EmptyState
+                icon={Search}
+                title="No matching drafts"
+                hint="Try clearing your search query or switching status tabs."
+                action={
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => {
+                      setSearchQuery("");
+                      setActiveTab("all");
+                    }}
+                  >
+                    Clear filters
+                  </Button>
+                }
+              />
+            </div>
+          ) : (
+            [...groupedItems.entries()].map(([groupName, groupItems]) => (
+              <section key={groupName} aria-label={groupName}>
+                <div className="sticky top-0 z-10 flex items-center justify-between border-b border-[var(--color-border-subtle)] bg-[var(--color-workspace)] px-4 py-1.5 text-[11px] font-medium uppercase tracking-[0.06em] text-[var(--color-tertiary)]">
+                  <span>{groupName}</span>
+                  <span className="font-[family-name:var(--font-mono)] tabular-nums">
+                    {groupItems.length}
+                  </span>
+                </div>
+                <ul className="divide-y divide-[var(--color-border-subtle)]">
+                  {groupItems.map((item) => {
+                    const isChecked = selectedIds.has(item.id);
+                    const isInspected = inspectedId === item.id;
+                    const excerpt = getExcerpt(item.commit_message);
+                    const canEdit = item.status === "Draft" || item.status === "Scheduled";
+                    const canRun =
+                      item.status === "Scheduled" ||
+                      item.status === "Paused" ||
+                      item.status === "PushPending";
+
+                    return (
+                      <li
+                        key={item.id}
+                        className={cn(
+                          "group flex items-start gap-3 px-4 py-2.5 transition-colors",
+                          isInspected
+                            ? "bg-[var(--color-selected)]"
+                            : "hover:bg-[var(--color-hover)]",
+                        )}
+                      >
+                        <div className="pt-0.5">
+                          <Checkbox
+                            checked={isChecked}
+                            onCheckedChange={() => toggleSelect(item.id)}
+                            aria-label={`Select draft ${item.title}`}
+                          />
+                        </div>
+
+                        <button
+                          type="button"
+                          onClick={() => setInspectedId(item.id)}
+                          className="min-w-0 flex-1 cursor-pointer text-left focus-visible:outline-none"
+                        >
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="truncate text-[13px] font-medium text-[var(--color-text)]">
+                              {item.title}
+                            </span>
+                            <Badge variant={statusBadgeVariant(item.status)} className="shrink-0">
+                              {formatStatusLabel(item.status)}
+                            </Badge>
+                          </div>
+                          {excerpt && (
+                            <p className="mt-0.5 line-clamp-1 text-[12px] text-[var(--color-secondary)]">
+                              {excerpt}
+                            </p>
+                          )}
+                          <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 font-[family-name:var(--font-mono)] text-[11px] text-[var(--color-tertiary)]">
+                            <span className="inline-flex items-center gap-1">
+                              <GitBranch className="size-3 shrink-0" aria-hidden="true" />
+                              {item.target_branch}
+                            </span>
+                            <span className="inline-flex items-center gap-1 tabular-nums">
+                              <FileText className="size-3 shrink-0" aria-hidden="true" />
+                              {item.files.length} {item.files.length === 1 ? "file" : "files"}
+                            </span>
+                            <span className="inline-flex items-center gap-1">
+                              <Clock className="size-3 shrink-0" aria-hidden="true" />
+                              {formatTimestamp(item.scheduled_time ?? item.updated_at, timeFormat)}
+                            </span>
+                            {item.last_error && isAttentionStatus(item.status) && (
+                              <span className="inline-flex items-center gap-1 font-sans text-[var(--color-error)]">
+                                <AlertTriangle className="size-3 shrink-0" aria-hidden="true" />
+                                Needs review
+                              </span>
+                            )}
+                            {item.last_error && isPushPendingStatus(item.status) && (
+                              <span className="inline-flex items-center gap-1 font-sans text-[var(--color-warning)]">
+                                <Clock className="size-3 shrink-0" aria-hidden="true" />
+                                Push retry pending
+                              </span>
+                            )}
+                          </div>
+                        </button>
+
+                        <div className="flex shrink-0 items-center gap-1 pt-0.5 opacity-80 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100">
+                          {canEdit && (
+                            <IconButton
+                              label={`Edit ${item.title}`}
+                              size="icon-sm"
+                              onClick={() => onEdit(item)}
+                            >
+                              <Pencil className="size-3.5" aria-hidden="true" />
+                            </IconButton>
+                          )}
+                          <DropdownMenu>
+                            <DropdownMenuTrigger asChild>
+                              <IconButton label={`Actions for ${item.title}`} size="icon-sm">
+                                <MoreHorizontal className="size-3.5" aria-hidden="true" />
+                              </IconButton>
+                            </DropdownMenuTrigger>
+                            <DropdownMenuContent align="end" className="w-44">
+                              <DropdownMenuItem onSelect={() => setInspectedId(item.id)}>
+                                <Eye className="size-3.5" aria-hidden="true" />
+                                Inspect draft
+                              </DropdownMenuItem>
+                              {canEdit && (
+                                <DropdownMenuItem onSelect={() => onEdit(item)}>
+                                  <Pencil className="size-3.5" aria-hidden="true" />
+                                  Edit draft
+                                </DropdownMenuItem>
+                              )}
+                              {item.status === "Draft" && (
+                                <DropdownMenuItem onSelect={() => onSchedule([item])}>
+                                  <CalendarClock className="size-3.5" aria-hidden="true" />
+                                  Schedule delivery
+                                </DropdownMenuItem>
+                              )}
+                              {item.status === "Scheduled" && (
+                                <DropdownMenuItem onSelect={() => onReschedule(item)}>
+                                  <CalendarClock className="size-3.5" aria-hidden="true" />
+                                  Reschedule
+                                </DropdownMenuItem>
+                              )}
+                              {canRun && (
+                                <DropdownMenuItem onSelect={() => onRunNow(item.id)}>
+                                  <Play className="size-3.5" aria-hidden="true" />
+                                  Run now
+                                </DropdownMenuItem>
+                              )}
+                              {(item.status === "Scheduled" || item.status === "Paused") && (
+                                <DropdownMenuItem onSelect={() => onReturnToDraft(item.id)}>
+                                  <RotateCcw className="size-3.5" aria-hidden="true" />
+                                  Return to draft
+                                </DropdownMenuItem>
+                              )}
+                              <DropdownMenuSeparator />
+                              <DropdownMenuItem
+                                className="text-[var(--color-error)] focus:text-[var(--color-error)]"
+                                onSelect={() => setDeleteTarget({ mode: "single", item })}
+                              >
+                                <Trash2 className="size-3.5" aria-hidden="true" />
+                                Delete
+                              </DropdownMenuItem>
+                            </DropdownMenuContent>
+                          </DropdownMenu>
+                        </div>
+                      </li>
+                    );
+                  })}
+                </ul>
+              </section>
+            ))
+          )}
+        </div>
       </div>
+
+      {/* Contextual Right-Side Inspector (only rendered when a draft is selected) */}
+      {inspectorNode}
+
+      {/* Accessible Delete Confirmation */}
+      <AlertDialog
+        open={deleteTarget != null}
+        onOpenChange={(next) => !next && setDeleteTarget(null)}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              {deleteTarget?.mode === "bulk"
+                ? `Delete ${deleteTarget.items.length} selected items?`
+                : "Delete draft commit?"}
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              {deleteTarget?.mode === "single" ? (
+                <>
+                  This removes{" "}
+                  <strong className="text-[var(--color-text)]">{deleteTarget.item.title}</strong> (
+                  {deleteTarget.item.files.length}{" "}
+                  {deleteTarget.item.files.length === 1 ? "file" : "files"}) from GitOutbox. Your
+                  working-tree files will <strong>not</strong> be deleted or modified.
+                </>
+              ) : deleteTarget?.mode === "bulk" ? (
+                <>
+                  This removes {deleteTarget.items.length} queued items (
+                  {deleteTarget.items.reduce((sum, i) => sum + i.files.length, 0)} file assignments)
+                  from GitOutbox. Your working-tree files will <strong>not</strong> be deleted or
+                  modified.
+                </>
+              ) : null}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={deleting}>Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              className="bg-[var(--color-error)] text-white hover:opacity-90"
+              disabled={deleting}
+              onClick={(e) => {
+                e.preventDefault();
+                void confirmDelete();
+              }}
+            >
+              {deleting ? "Deleting…" : "Delete"}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </div>
   );
 }
 
-function QueueItemCard({
+function DraftInspector({
   item,
-  isSelected,
-  isExpanded,
-  onToggleSelect,
-  onToggleExpand,
+  overlay,
+  onClose,
   onEdit,
+  onDelete,
   onSchedule,
   onReschedule,
-  onRunNow,
   onReturnToDraft,
-  onDelete,
+  onRunNow,
+  onInspectFile,
 }: {
   item: QueueItem;
-  isSelected: boolean;
-  isExpanded: boolean;
-  onToggleSelect: () => void;
-  onToggleExpand: () => void;
+  overlay: boolean;
+  onClose: () => void;
   onEdit: () => void;
+  onDelete: () => void;
   onSchedule: () => void;
   onReschedule: () => void;
-  onRunNow: () => void;
   onReturnToDraft: () => void;
-  onDelete: () => void;
+  onRunNow: () => void;
+  onInspectFile?: (path: string) => void;
 }) {
-  const statusVariant = ({
-    Draft: "default",
-    Scheduled: "accent",
-    Validating: "accent",
-    Staging: "accent",
-    Committing: "accent",
-    Pushing: "accent",
-    PushPending: "accent",
-    Running: "accent",
-    Completed: "ok",
-    Paused: "warn",
-    Failed: "danger",
-    Skipped: "warn",
-  }[item.status] ?? "default") as "default" | "ok" | "warn" | "danger" | "accent";
-
-  const scheduledTimeStr = item.scheduled_time
-    ? new Date(item.scheduled_time * 1000).toLocaleString([], {
-        month: "short",
-        day: "numeric",
-        hour: "2-digit",
-        minute: "2-digit",
-      })
-    : null;
-
-  return (
-    <div
-      className={`group flex flex-col rounded-[var(--radius-panel)] border transition-all shadow-sm ${
-        isSelected
-          ? "border-[var(--color-accent)] bg-[color-mix(in_srgb,var(--color-accent)_5%,var(--color-surface))]"
-          : "border-[var(--color-border)] bg-[var(--color-surface)] hover:border-[var(--color-border-strong)]"
-      }`}
+  const { timeFormat } = useAppearance();
+  const [snapEntry, setSnapEntry] = useState<{ itemId: number; state: SnapshotState }>({
+    itemId: item.id,
+    state: "no_snapshot",
+  });
+  const snapshotState = snapEntry.itemId === item.id ? snapEntry.state : "no_snapshot";
+  const snapshotBlocked =
+    snapshotState === "corrupted" ||
+    snapshotState === "unavailable" ||
+    snapshotState === "unsupported";
+  const snapshotBlockReason =
+    snapshotState === "corrupted"
+      ? "Snapshot integrity check failed. Revise snapshot explicitly to unblock scheduling and execution."
+      : snapshotState === "unavailable"
+        ? "One or more snapshot blobs are missing. Revise snapshot explicitly to unblock scheduling and execution."
+        : snapshotState === "unsupported"
+          ? "Snapshot contains unsupported content. Review draft files before scheduling."
+          : null;
+  const canEdit = item.status === "Draft" || item.status === "Scheduled";
+  const canRun =
+    item.status === "Scheduled" || item.status === "Paused" || item.status === "PushPending";
+  const body = (
+    <aside
+      aria-label={`Draft inspector for ${item.title}`}
+      className={cn(
+        "flex h-full min-h-0 flex-col bg-[var(--color-inspector)] text-[var(--color-text)]",
+        overlay
+          ? "w-full max-w-[400px] border-l border-[var(--color-border)] shadow-[var(--shadow-inspector)]"
+          : "w-[360px] shrink-0 rounded-[var(--radius-inspector)] border border-[var(--color-border)] shadow-[var(--shadow-panel)]",
+      )}
     >
-      {/* Primary Row */}
-      <div className="flex items-start gap-3 p-3.5">
-        <button
-          onClick={onToggleSelect}
-          className={`mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded border transition-all cursor-pointer ${
-            isSelected
-              ? "border-[var(--color-accent)] bg-[var(--color-accent)] text-[var(--color-accent-fg)]"
-              : "border-[var(--color-border-strong)] hover:border-[var(--color-accent)]"
-          }`}
-        >
-          {isSelected && <Check className="h-3 w-3" strokeWidth={3} />}
-        </button>
-
-        <div className="min-w-0 flex-1 cursor-pointer" onClick={onToggleExpand}>
-          <div className="flex items-center gap-2 flex-wrap">
-            <span className="font-[family-name:var(--font-mono)] text-xs font-bold text-[var(--color-text)] truncate max-w-md">
-              {item.title || item.commit_message || "Untitled Commit Draft"}
+      <div className="flex shrink-0 items-start justify-between gap-2 border-b border-[var(--color-border-subtle)] px-4 py-3">
+        <div className="min-w-0">
+          <div className="flex items-center gap-2">
+            <Badge variant={statusBadgeVariant(item.status)}>
+              {formatStatusLabel(item.status)}
+            </Badge>
+            <span className="font-[family-name:var(--font-mono)] text-[11px] text-[var(--color-tertiary)]">
+              #{item.id}
             </span>
-            <Badge variant={statusVariant}>{item.status}</Badge>
-            <span className="flex items-center gap-1 text-[10px] text-[var(--color-muted)] font-semibold bg-[var(--color-surface-2)] border border-[var(--color-border)] px-1.5 py-0.5 rounded">
-              <GitBranch className="h-3 w-3 text-[var(--color-accent)]" /> {item.target_branch}
-            </span>
-            {item.commit_hash && (
-              <span className="text-[10px] font-mono text-[var(--color-accent)] font-semibold bg-[color-mix(in_srgb,var(--color-accent)_10%,transparent)] border border-[color-mix(in_srgb,var(--color-accent)_30%,transparent)] px-1.5 py-0.5 rounded">
-                #{item.commit_hash.slice(0, 7)}
-              </span>
-            )}
           </div>
+          <h3 className="mt-1.5 break-words text-[15px] font-semibold leading-snug text-[var(--color-text)]">
+            {item.title}
+          </h3>
+        </div>
+        <IconButton label="Close inspector" size="icon-sm" onClick={onClose}>
+          <X aria-hidden="true" />
+        </IconButton>
+      </div>
 
-          <div className="mt-1.5 flex items-center gap-3 text-[11px] text-[var(--color-muted)] flex-wrap">
-            <span className="flex items-center gap-1">
-              <FileText className="h-3 w-3 text-[var(--color-faint)]" />
-              {item.files.length} {item.files.length === 1 ? "file" : "files"}
-            </span>
-            {scheduledTimeStr && (
-              <span className="flex items-center gap-1 text-[var(--color-accent)] font-medium">
-                <Clock className="h-3 w-3" /> Scheduled: {scheduledTimeStr}
-              </span>
-            )}
+      <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-4 py-3.5">
+        {item.last_error && (
+          <div
+            role="alert"
+            className="flex items-start gap-2 rounded-[8px] border border-[color-mix(in_srgb,var(--color-error)_32%,transparent)] bg-[color-mix(in_srgb,var(--color-error)_10%,var(--color-surface))] px-3 py-2 text-[12px] text-[var(--color-error)]"
+          >
+            <AlertTriangle className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
+            <span className="break-words">{item.last_error}</span>
           </div>
+        )}
+
+        {/* Full Commit Message */}
+        <div>
+          <span className="mb-1 block text-[11px] font-medium uppercase tracking-[0.06em] text-[var(--color-tertiary)]">
+            Commit message
+          </span>
+          <pre className="whitespace-pre-wrap break-words rounded-[9px] border border-[var(--color-border-subtle)] bg-[var(--color-workspace)] px-3 py-2.5 font-[family-name:var(--font-mono)] text-[12px] leading-relaxed text-[var(--color-text)]">
+            {item.commit_message}
+          </pre>
         </div>
 
-        {/* Action Controls */}
-        <div className="flex items-center gap-1 shrink-0">
-          {item.status === "Draft" && (
-            <Button variant="primary" onClick={onSchedule} className="py-1 px-2.5 text-[11px]">
-              <CalendarClock className="h-3.5 w-3.5" /> Schedule
-            </Button>
-          )}
-          {item.status === "Scheduled" && (
+        {/* Metadata */}
+        <dl className="grid grid-cols-[100px_minmax(0,1fr)] gap-y-2 text-[12px]">
+          <dt className="text-[var(--color-tertiary)]">Branch</dt>
+          <dd className="truncate font-[family-name:var(--font-mono)] text-[var(--color-text)]">
+            {item.target_branch}
+          </dd>
+          <dt className="text-[var(--color-tertiary)]">Schedule</dt>
+          <dd className="text-[var(--color-text)]">
+            {formatTimestamp(item.scheduled_time, timeFormat)}
+          </dd>
+          <dt className="text-[var(--color-tertiary)]">Updated</dt>
+          <dd className="text-[var(--color-text)]">
+            {formatTimestamp(item.updated_at, timeFormat)}
+          </dd>
+          {item.commit_hash && (
             <>
-              <Button variant="default" onClick={onReschedule} className="py-1 px-2 text-[11px]">
-                <CalendarClock className="h-3.5 w-3.5 text-[var(--color-accent)]" /> Reschedule
-              </Button>
-              <Button variant="default" onClick={onRunNow} className="py-1 px-2 text-[11px]">
-                <Play className="h-3.5 w-3.5 text-[var(--color-accent)]" /> Run Now
-              </Button>
+              <dt className="text-[var(--color-tertiary)]">Commit</dt>
+              <dd className="truncate font-[family-name:var(--font-mono)] text-[var(--color-text)]">
+                {item.commit_hash}
+              </dd>
             </>
           )}
-          {(item.status === "Paused" || item.status === "PushPending") && (
-            <>
-              <Button variant="primary" onClick={onRunNow} className="py-1 px-2.5 text-[11px]">
-                <Play className="h-3.5 w-3.5" /> Retry Now
-              </Button>
-              <Button variant="default" onClick={onReschedule} className="py-1 px-2 text-[11px]">
-                <CalendarClock className="h-3.5 w-3.5 text-[var(--color-accent)]" /> Reschedule
-              </Button>
-            </>
-          )}
-          <button
-            onClick={onToggleExpand}
-            className="rounded p-1.5 text-[var(--color-muted)] hover:bg-[var(--color-surface-2)] hover:text-[var(--color-text)] cursor-pointer"
-            title="Toggle Details"
+        </dl>
+
+        {/* Immutable Snapshot Status & Actions (Phase 5D) */}
+        <SnapshotPanel
+          itemId={item.id}
+          canCapture={canEdit}
+          onStatusChange={(state) =>
+            setSnapEntry((prev) =>
+              prev.itemId === item.id && prev.state === state ? prev : { itemId: item.id, state },
+            )
+          }
+        />
+
+        {snapshotBlockReason && (
+          <p
+            role="alert"
+            className="rounded-[8px] border border-[color-mix(in_srgb,var(--color-error)_35%,transparent)] bg-[color-mix(in_srgb,var(--color-error)_8%,transparent)] px-2.5 py-2 text-[11px] leading-relaxed text-[var(--color-error)]"
           >
-            {isExpanded ? <ChevronUp className="h-4 w-4" /> : <ChevronDown className="h-4 w-4" />}
-          </button>
+            {snapshotBlockReason}
+          </p>
+        )}
+
+        {/* Included Files */}
+        <div>
+          <div className="mb-1.5 flex items-center justify-between">
+            <span className="text-[11px] font-medium uppercase tracking-[0.06em] text-[var(--color-tertiary)]">
+              Included files ({item.files.length})
+            </span>
+          </div>
+          <ul className="divide-y divide-[var(--color-border-subtle)] overflow-hidden rounded-[9px] border border-[var(--color-border-subtle)] bg-[var(--color-surface)]">
+            {item.files.map((f) => (
+              <li
+                key={f.path}
+                className="flex items-center justify-between gap-2 px-2.5 py-2 hover:bg-[var(--color-hover)]"
+              >
+                <div className="min-w-0 flex-1">
+                  <div className="truncate font-[family-name:var(--font-mono)] text-[12px] text-[var(--color-text)]">
+                    {f.path}
+                  </div>
+                  {f.original_path && (
+                    <div className="flex items-center gap-1 truncate font-[family-name:var(--font-mono)] text-[10px] text-[var(--color-tertiary)]">
+                      <span>{f.original_path}</span>
+                      <ArrowRight className="size-2.5 shrink-0" aria-hidden="true" />
+                      <span>{f.path}</span>
+                    </div>
+                  )}
+                </div>
+                <span className="shrink-0 font-[family-name:var(--font-mono)] text-[10px] text-[var(--color-tertiary)]">
+                  {f.change_type}
+                </span>
+                {onInspectFile && (
+                  <IconButton
+                    label={`Inspect current diff for ${f.path}`}
+                    size="icon-sm"
+                    className="size-6"
+                    onClick={() => onInspectFile(f.path)}
+                  >
+                    <Eye className="size-3.5" aria-hidden="true" />
+                  </IconButton>
+                )}
+              </li>
+            ))}
+          </ul>
+          {onInspectFile && (
+            <p className="mt-1.5 text-[11px] text-[var(--color-tertiary)]">
+              Diff previews show current repository content, not an immutable draft snapshot.
+            </p>
+          )}
         </div>
       </div>
 
-      {/* Expandable Details Drawer */}
-      {isExpanded && (
-        <div className="border-t border-[var(--color-border)] bg-[var(--color-surface-2)] p-4 flex flex-col gap-3 text-xs animate-fadeIn">
-          <div>
-            <div className="text-[10px] font-semibold uppercase tracking-wider text-[var(--color-faint)] mb-1">
-              Full Commit Message
-            </div>
-            <textarea
-              readOnly
-              value={item.commit_message}
-              rows={3}
-              className="w-full rounded-[var(--radius-control)] border border-[var(--color-border)] bg-[var(--color-surface)] p-2.5 font-[family-name:var(--font-mono)] text-xs text-[var(--color-text)] focus:outline-none"
-            />
-          </div>
-
-          <div>
-            <div className="text-[10px] font-semibold uppercase tracking-wider text-[var(--color-faint)] mb-1">
-              Assigned Staged Files ({item.files.length})
-            </div>
-            <div className="flex flex-col gap-1 max-h-36 overflow-y-auto">
-              {item.files.map((f) => (
-                <div
-                  key={f.path}
-                  className="flex items-center justify-between rounded border border-[var(--color-border)] bg-[var(--color-surface)] px-2.5 py-1 font-[family-name:var(--font-mono)] text-[11px] text-[var(--color-text)]"
-                >
-                  <span>{f.path}</span>
-                  <span className="text-[10px] uppercase tracking-wider text-[var(--color-faint)]">
-                    {f.change_type}
-                  </span>
-                </div>
-              ))}
-            </div>
-          </div>
-
-          {item.last_error && (
-            <div className="rounded-[var(--radius-control)] border border-[var(--color-danger)] bg-[color-mix(in_srgb,var(--color-danger)_10%,transparent)] p-3 text-xs text-[var(--color-danger)]">
-              <div className="font-bold mb-1 flex items-center gap-1">
-                <AlertTriangle className="h-3.5 w-3.5" /> Last Execution Error
-              </div>
-              <p className="font-[family-name:var(--font-mono)] text-[11px]">{item.last_error}</p>
-            </div>
-          )}
-
-          {/* Extended Card Actions */}
-          <div className="flex items-center justify-between border-t border-[var(--color-border)] pt-3 mt-1">
-            <div className="flex items-center gap-2">
-              {(item.status === "Draft" || item.status === "Scheduled") && (
-                <Button variant="default" onClick={onEdit}>
-                  <Pencil className="h-3.5 w-3.5" /> Edit Message & Files
-                </Button>
-              )}
-              {(item.status === "Scheduled" || (item.status === "Paused" && !item.commit_hash)) && (
-                <Button variant="default" onClick={onReturnToDraft}>
-                  <RotateCcw className="h-3.5 w-3.5" /> Return to Draft
-                </Button>
-              )}
-            </div>
-            <Button variant="danger" onClick={onDelete}>
-              <Trash2 className="h-3.5 w-3.5" /> Delete Item
+      {/* Actions Footer */}
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-[var(--color-border-subtle)] bg-[var(--color-surface)] px-4 py-3">
+        <div className="flex items-center gap-1.5">
+          {canEdit && (
+            <Button variant="outline" size="sm" onClick={onEdit}>
+              <Pencil className="size-3.5" aria-hidden="true" />
+              Edit
             </Button>
-          </div>
+          )}
+          <IconButton
+            label="Delete draft"
+            size="icon-sm"
+            className="text-[var(--color-tertiary)] hover:text-[var(--color-error)]"
+            onClick={onDelete}
+          >
+            <Trash2 className="size-3.5" aria-hidden="true" />
+          </IconButton>
         </div>
-      )}
-    </div>
+
+        <div className="flex items-center gap-1.5">
+          {(item.status === "Scheduled" || item.status === "Paused") && (
+            <Button variant="ghost" size="sm" onClick={onReturnToDraft}>
+              <RotateCcw className="size-3.5" aria-hidden="true" />
+              Draft
+            </Button>
+          )}
+          {item.status === "Draft" && (
+            <Button
+              variant="primary"
+              size="sm"
+              disabled={snapshotBlocked}
+              title={snapshotBlockReason ?? undefined}
+              onClick={onSchedule}
+            >
+              <CalendarClock className="size-3.5" aria-hidden="true" />
+              Schedule
+            </Button>
+          )}
+          {item.status === "Scheduled" && (
+            <Button variant="outline" size="sm" onClick={onReschedule}>
+              Reschedule
+            </Button>
+          )}
+          {canRun && (
+            <Button
+              variant="primary"
+              size="sm"
+              disabled={snapshotBlocked}
+              title={snapshotBlockReason ?? undefined}
+              onClick={onRunNow}
+            >
+              <Play className="size-3.5" aria-hidden="true" />
+              Run
+            </Button>
+          )}
+        </div>
+      </div>
+    </aside>
   );
+
+  if (overlay) {
+    return (
+      <div className="fixed inset-0 z-40 flex justify-end bg-black/45">
+        <button
+          type="button"
+          aria-label="Close inspector backdrop"
+          className="h-full flex-1 cursor-default border-0 bg-transparent"
+          onClick={onClose}
+        />
+        {body}
+      </div>
+    );
+  }
+  return body;
 }

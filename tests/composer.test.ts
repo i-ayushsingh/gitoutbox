@@ -64,7 +64,7 @@ try {
     }),
   );
   assert.ok(html2.includes("Schedule 2 drafts"));
-  assert.ok(html2.includes("Mode"));
+  assert.ok(html2.includes("Scheduling mode"));
   console.log("- Mount with open=true: OK");
 } catch (e) {
   console.error("Mount with open=true failed:", e);
@@ -100,7 +100,8 @@ try {
       onConfirm: mockOnConfirm,
     }),
   );
-  assert.ok(html4.includes("Exact time"));
+  assert.ok(html4.includes("Reschedule delivery"));
+  assert.ok(html4.includes("Save schedule changes"));
   console.log("- Preloads existing schedule on reschedule: OK");
 } catch (e) {
   console.error("Reschedule preloading failed:", e);

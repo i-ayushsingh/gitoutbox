@@ -52,6 +52,7 @@ const SOURCE_LABELS: Record<string, string> = {
   worktree_vs_head: "Working tree vs HEAD",
   untracked_new: "New untracked file",
   deleted: "Deleted from working tree",
+  snapshot_vs_worktree: "Immutable snapshot vs working tree",
 };
 
 function buildSplitRows(lines: DiffLine[]): { rows: SplitRow[]; changeIndices: number[] } {
@@ -245,7 +246,7 @@ export function DiffViewer({
   );
 
   const allHunkData = useMemo(() => {
-    if (!diff || diff.status !== "ok") return [];
+    if (diff?.status !== "ok") return [];
     return diff.hunks.map((hunk) => ({
       hunk,
       unified: buildUnifiedRows(hunk.lines),
@@ -337,11 +338,8 @@ export function DiffViewer({
 
         <div className="flex shrink-0 items-center gap-1">
           {diff?.staged && diff.change_type !== "untracked" && onCompareSourceChange && (
-            <div
-              role="group"
-              aria-label="Comparison baseline"
-              className="mr-1 inline-flex items-center rounded-[7px] border border-[var(--color-border-subtle)] bg-[var(--color-workspace)] p-0.5 text-[11px]"
-            >
+            <fieldset className="mr-1 inline-flex items-center rounded-[7px] border border-[var(--color-border-subtle)] bg-[var(--color-workspace)] p-0.5 text-[11px]">
+              <legend className="sr-only">Comparison baseline</legend>
               {(
                 [
                   { id: "worktree_vs_index", label: "Unstaged" },
@@ -364,16 +362,14 @@ export function DiffViewer({
                   {opt.label}
                 </button>
               ))}
-            </div>
+            </fieldset>
           )}
 
           {hasRenderableDiff && (
             <>
               {/* Unified / Split Toggle */}
-              <div
-                aria-label="Diff layout"
-                className="inline-flex items-center rounded-[7px] border border-[var(--color-border-subtle)] bg-[var(--color-workspace)] p-0.5"
-              >
+              <fieldset className="inline-flex items-center rounded-[7px] border border-[var(--color-border-subtle)] bg-[var(--color-workspace)] p-0.5">
+                <legend className="sr-only">Diff layout</legend>
                 <Tooltip>
                   <TooltipTrigger asChild>
                     <button
@@ -412,7 +408,7 @@ export function DiffViewer({
                   </TooltipTrigger>
                   <TooltipContent side="bottom">Split view</TooltipContent>
                 </Tooltip>
-              </div>
+              </fieldset>
 
               <IconButton
                 label="Previous change"

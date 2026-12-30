@@ -72,4 +72,5 @@ export { Separator } from "./separator";
 export { EmptyState, ErrorState, LoadingState } from "./states";
 export { Switch } from "./switch";
 export { Tabs, TabsContent, TabsList, TabsTrigger } from "./tabs";
+export { type FeedbackToastItem, FeedbackToastStack } from "./toast";
 export { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "./tooltip";

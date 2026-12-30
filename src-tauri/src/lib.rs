@@ -1,6 +1,11 @@
 mod commands;
 pub mod db;
+pub mod error;
+pub mod events;
 pub mod execution;
+pub mod logging;
+pub mod scheduler_runtime;
+pub mod snapshot_store;
 
 use db::Db;
 use tauri::menu::{MenuBuilder, MenuItemBuilder};
@@ -8,6 +13,74 @@ use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent}
 use tauri::Manager;
 use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_notification::NotificationExt;
+
+/// Shared lifecycle state coordinating graceful shutdown and scheduler pausing (Phase 5I).
+#[derive(Clone)]
+pub struct SchedulerState {
+    paused: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    shutting_down: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    active_jobs: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl Default for SchedulerState {
+    fn default() -> Self {
+        Self::new(false)
+    }
+}
+
+impl SchedulerState {
+    pub fn new(initial_paused: bool) -> Self {
+        Self {
+            paused: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(initial_paused)),
+            shutting_down: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            active_jobs: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+        }
+    }
+
+    pub fn is_paused(&self) -> bool {
+        self.paused.load(std::sync::atomic::Ordering::Relaxed)
+            || commands::SCHEDULER_PAUSED.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    pub fn set_paused(&self, paused: bool) {
+        self.paused
+            .store(paused, std::sync::atomic::Ordering::Relaxed);
+        commands::SCHEDULER_PAUSED.store(paused, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    pub fn is_shutting_down(&self) -> bool {
+        self.shutting_down
+            .load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    pub fn request_shutdown(&self) {
+        self.shutting_down
+            .store(true, std::sync::atomic::Ordering::Release);
+    }
+
+    pub fn enter_job(&self) -> bool {
+        if self.is_shutting_down() {
+            return false;
+        }
+        self.active_jobs
+            .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        if self.is_shutting_down() {
+            self.active_jobs
+                .fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+            return false;
+        }
+        true
+    }
+
+    pub fn leave_job(&self) {
+        self.active_jobs
+            .fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+    }
+
+    pub fn active_job_count(&self) -> usize {
+        self.active_jobs.load(std::sync::atomic::Ordering::Acquire)
+    }
+}
 
 /// Per-repository execution lock registry.
 /// Prevents concurrent Git operations on the same repository.
@@ -63,33 +136,7 @@ pub fn now_secs() -> i64 {
 
 pub fn handle_missed_schedules(db: &Db, notifier: Option<Notifier<'_>>) {
     let now = now_secs();
-    let overdue_items = {
-        let conn = db.0.lock().unwrap();
-        let mut stmt = match conn.prepare(
-            "SELECT qi.id, qi.title, qi.scheduled_time
-             FROM queue_items qi
-             WHERE qi.status = 'Scheduled' AND qi.scheduled_time < ?1",
-        ) {
-            Ok(s) => s,
-            Err(_) => return,
-        };
-        let rows = stmt
-            .query_map([now], |r| {
-                Ok((
-                    r.get::<_, i64>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, i64>(2)?,
-                ))
-            })
-            .and_then(|rs| {
-                let mut items = Vec::new();
-                for r in rs {
-                    items.push(r?);
-                }
-                Ok(items)
-            });
-        rows.unwrap_or_default()
-    };
+    let overdue_items = db.list_overdue_scheduled_items(now).unwrap_or_default();
 
     if overdue_items.is_empty() {
         return;
@@ -256,11 +303,18 @@ pub fn tick_scheduler(db: &Db, locks: &ExecutionLocks, notifier: Option<Notifier
             continue;
         }
 
-        // Loop through Scheduled items sequentially
+        // Loop through Scheduled items sequentially (skip items already managed by durable delivery_jobs!)
         let mut idx = 0;
         while idx < items.len() {
             let item = &items[idx];
             if item.status != "Scheduled" {
+                idx += 1;
+                continue;
+            }
+            if db
+                .has_active_delivery_job_for_item(item.id)
+                .unwrap_or(false)
+            {
                 idx += 1;
                 continue;
             }
@@ -359,22 +413,226 @@ pub fn tick_scheduler(db: &Db, locks: &ExecutionLocks, notifier: Option<Notifier
     }
 }
 
+/// Atomically claim and dispatch due durable `delivery_jobs` (Phase 5F/5J).
+/// Prevents simultaneous legacy dispatch and emits live typed backend events.
+pub fn dispatch_due_delivery_jobs(
+    db: &Db,
+    locks: &ExecutionLocks,
+    store: Option<&snapshot_store::SnapshotStore>,
+    app: &tauri::AppHandle,
+    shutting_down: bool,
+) {
+    let now = now_secs();
+    for _ in 0..8 {
+        if shutting_down {
+            break;
+        }
+        let job = match db.claim_next_due_delivery_job(now, shutting_down) {
+            Ok(Some(j)) => j,
+            _ => break,
+        };
+        events::emit_job_updated(app, job.id, job.repository_id, &job.job_kind, "running");
+
+        let repo = match db.get_repository(job.repository_id) {
+            Ok(r) => r,
+            Err(e) => {
+                let msg = format!("Repository unavailable: {e}");
+                let _ = db.update_delivery_job_status(
+                    job.id,
+                    "paused",
+                    &job.commit_outcome,
+                    &job.push_outcome,
+                    job.target_commit_oid.as_deref(),
+                    Some(&msg),
+                );
+                events::emit_job_updated(app, job.id, job.repository_id, &job.job_kind, "paused");
+                continue;
+            }
+        };
+
+        if job.job_kind == "commit" {
+            let Some(item_id) = job.queue_item_id else {
+                let _ = db.update_delivery_job_status(
+                    job.id,
+                    "paused",
+                    "no",
+                    "no",
+                    None,
+                    Some("Commit job has no linked queue item."),
+                );
+                continue;
+            };
+            match execution::execute_item_with_store(db, locks, store, item_id, &repo.path) {
+                Ok(oid) => {
+                    let _ = db.complete_commit_job_and_release_dependents(job.id, &oid);
+                    events::emit_job_updated(app, job.id, job.repository_id, "commit", "completed");
+                    events::emit_queue_changed(
+                        app,
+                        Some(job.repository_id),
+                        Some(item_id),
+                        "commit_job_completed",
+                    );
+                }
+                Err(err) => {
+                    let _ = db.update_delivery_job_status(
+                        job.id,
+                        "paused",
+                        "no",
+                        "no",
+                        None,
+                        Some(&err),
+                    );
+                    let _ = db.block_dependent_push_jobs(
+                        job.id,
+                        &format!("Dependency commit job #{} paused.", job.id),
+                    );
+                    events::emit_job_updated(app, job.id, job.repository_id, "commit", "paused");
+                    events::emit_activity_appended(
+                        app,
+                        "error",
+                        "job_failed",
+                        Some(job.repository_id),
+                        Some(item_id),
+                        &err,
+                    );
+                }
+            }
+        } else {
+            let remote = job
+                .remote_name
+                .clone()
+                .unwrap_or_else(|| "origin".to_string());
+            let Some(oid) = job.target_commit_oid.clone().filter(|s| !s.is_empty()) else {
+                let _ = db.update_delivery_job_status(
+                    job.id,
+                    "paused",
+                    &job.commit_outcome,
+                    "no",
+                    None,
+                    Some("Push job has no approved commit OID."),
+                );
+                continue;
+            };
+            let lock = locks.get_lock(job.repository_id);
+            let _guard = match lock.lock() {
+                Ok(g) => g,
+                Err(_) => {
+                    let _ = db.update_delivery_job_status(
+                        job.id,
+                        "paused",
+                        "yes",
+                        "no",
+                        Some(&oid),
+                        Some("Repository lock poisoned."),
+                    );
+                    continue;
+                }
+            };
+            match gitoutbox_core::push::push_explicit_commit_oid(
+                std::path::Path::new(&repo.path),
+                &remote,
+                &job.target_branch,
+                &oid,
+            ) {
+                gitoutbox_core::push::PushOutcome::ConfirmedSuccess { .. } => {
+                    let _ = db.update_delivery_job_status(
+                        job.id,
+                        "completed",
+                        "yes",
+                        "yes",
+                        Some(&oid),
+                        None,
+                    );
+                    events::emit_job_updated(app, job.id, job.repository_id, "push", "completed");
+                    events::emit_activity_appended(
+                        app,
+                        "info",
+                        "push_succeeded",
+                        Some(job.repository_id),
+                        job.queue_item_id,
+                        &format!("Pushed {oid} to {remote}/{}", job.target_branch),
+                    );
+                }
+                gitoutbox_core::push::PushOutcome::ConfirmedRejection { detail, .. }
+                | gitoutbox_core::push::PushOutcome::ConfirmedPreSendFailure { detail, .. } => {
+                    let _ = db.update_delivery_job_status(
+                        job.id,
+                        "paused",
+                        "yes",
+                        "no",
+                        Some(&oid),
+                        Some(&detail),
+                    );
+                    events::emit_job_updated(app, job.id, job.repository_id, "push", "paused");
+                    events::emit_activity_appended(
+                        app,
+                        "error",
+                        "push_failed",
+                        Some(job.repository_id),
+                        job.queue_item_id,
+                        &detail,
+                    );
+                }
+                gitoutbox_core::push::PushOutcome::UnknownOutcome { detail, .. } => {
+                    let _ = db.update_delivery_job_status(
+                        job.id,
+                        "uncertain",
+                        "yes",
+                        "unknown",
+                        Some(&oid),
+                        Some(&detail),
+                    );
+                    events::emit_job_updated(app, job.id, job.repository_id, "push", "uncertain");
+                    events::emit_activity_appended(
+                        app,
+                        "warning",
+                        "push_uncertain",
+                        Some(job.repository_id),
+                        job.queue_item_id,
+                        &detail,
+                    );
+                }
+            }
+        }
+    }
+}
+
 /// Managed handle to the system tray Pause/Resume menu item so IPC commands can keep its label in sync.
 pub struct TrayPauseItem(pub tauri::menu::MenuItem<tauri::Wry>);
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.unminimize();
+                let _ = window.show();
+                let _ = window.set_focus();
+            }
+        }))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
         .setup(|app| {
             let dir = app.path().app_data_dir().expect("app data dir");
             std::fs::create_dir_all(&dir)?;
+            logging::init_global_logger(&dir);
+            logging::log_info("startup", "GitOutbox backend initializing");
             let db = Db::open(&dir.join("gitoutbox.db"))?;
             let initial_paused = db.get_scheduler_paused();
+            let scheduler_state = SchedulerState::new(initial_paused);
             commands::SCHEDULER_PAUSED.store(initial_paused, std::sync::atomic::Ordering::Relaxed);
 
-            // Reconcile each stale item against its own persisted repository.
+            // Phase 5E crash recovery & Phase 5F dependency release BEFORE normal job dispatch.
+            for note in execution::reconcile_incomplete_attempts(&db) {
+                logging::log_info("recovery", &note);
+            }
+            if let Ok(released) = db.reconcile_released_dependencies() {
+                if released > 0 {
+                    logging::log_info("recovery", &format!("Released {released} dependent push job(s)"));
+                }
+            }
+
+            // Reconcile each stale legacy item against its own persisted repository.
             if let Ok(reconciled) = db.reconcile_all_on_startup() {
                 for (item_id, new_status) in &reconciled {
                     let _ = db.add_activity_event(
@@ -411,10 +669,9 @@ pub fn run() {
                 .items(&[&open_i, &pause_i, &quit_i])
                 .build()?;
 
-            let _tray = TrayIconBuilder::new()
+            let mut tray_builder = TrayIconBuilder::new()
                 .menu(&menu)
                 .tooltip("GitOutbox — prepare work now, ship it on your schedule.")
-                .icon(app.default_window_icon().unwrap().clone())
                 .show_menu_on_left_click(false)
                 .on_tray_icon_event(|tray, event| {
                     if let TrayIconEvent::Click {
@@ -430,8 +687,11 @@ pub fn run() {
                             let _ = window.set_focus();
                         }
                     }
-                })
-                .build(app)?;
+                });
+            if let Some(icon) = app.default_window_icon() {
+                tray_builder = tray_builder.icon(icon.clone());
+            }
+            let _tray = tray_builder.build(app)?;
 
             app.on_menu_event(move |app, event| match event.id().as_ref() {
                 "open" | "show" => {
@@ -456,29 +716,44 @@ pub fn run() {
                 }
                 "quit" => {
                     let db = app.state::<Db>();
-                    let has_active = {
-                        if let Ok(conn) = db.conn() {
-                            let count: i64 = conn.query_row(
-                                "SELECT COUNT(*) FROM queue_items WHERE status IN ('Scheduled', 'Running', 'PushPending')",
-                                [],
-                                |r| r.get(0),
-                            ).unwrap_or(0);
-                            count > 0
-                        } else {
-                            false
-                        }
-                    };
+                    let sched = app.state::<SchedulerState>();
+                    let (job_sched, job_run, job_push, job_uncertain) =
+                        db.delivery_job_shutdown_counts().unwrap_or((0, 0, 0, 0));
+                    let uncertain_att = db.count_uncertain_attempts().unwrap_or(0);
+                    let legacy_active: i64 = db
+                        .count_items_by_status("Scheduled")
+                        .unwrap_or(0)
+                        + db.count_items_by_status("Running").unwrap_or(0)
+                        + db.count_items_by_status("PushPending").unwrap_or(0);
+                    let has_active = legacy_active > 0
+                        || job_sched > 0
+                        || job_run > 0
+                        || job_push > 0
+                        || job_uncertain > 0
+                        || uncertain_att > 0;
 
                     if has_active {
+                        let summary = format!(
+                            "Active local delivery state:\n• Scheduled: {}\n• Running: {}\n• Push pending: {}\n• Uncertain: {}\n\nExiting GitOutbox completely prevents future local scheduled execution while the app is closed. Any active Git write will finish safely before exit.",
+                            job_sched.max(db.count_items_by_status("Scheduled").unwrap_or(0)),
+                            job_run + db.count_items_by_status("Running").unwrap_or(0),
+                            job_push.max(db.count_items_by_status("PushPending").unwrap_or(0)),
+                            job_uncertain + uncertain_att,
+                        );
                         let confirm = app.dialog()
-                            .message("Scheduled work is active. Exiting GitOutbox will pause scheduled commits until the app runs again.")
-                            .title("Scheduled work is active")
+                            .message(summary)
+                            .title("Quit GitOutbox?")
                             .buttons(tauri_plugin_dialog::MessageDialogButtons::OkCancel)
                             .blocking_show();
                         if confirm {
+                            sched.request_shutdown();
+                            events::emit_scheduler_state(app, sched.is_paused(), true, Some("Shutting down gracefully"));
+                            logging::flush_global_logger();
                             app.exit(0);
                         }
                     } else {
+                        sched.request_shutdown();
+                        logging::flush_global_logger();
                         app.exit(0);
                     }
                 }
@@ -493,8 +768,10 @@ pub fn run() {
             CLOSE_TO_TRAY.store(prefs.close_to_tray, std::sync::atomic::Ordering::Relaxed);
             MINIMIZE_TO_TRAY.store(prefs.minimize_to_tray, std::sync::atomic::Ordering::Relaxed);
 
+            let sched_clone = scheduler_state.clone();
             app.manage(db);
             app.manage(locks);
+            app.manage(scheduler_state);
 
             if start_minimized {
                 if let Some(window) = app.get_webview_window("main") {
@@ -502,16 +779,59 @@ pub fn run() {
                 }
             }
 
-            // Spawn the background scheduler loop (runs blocking work on spawn_blocking)
+            // Spawn the background scheduler loop (drift detection + recurrence materialization + shutdown guard).
             let app_handle_clone2 = app_handle.clone();
             tauri::async_runtime::spawn(async move {
+                let mut drift_monitor = scheduler_runtime::ClockDriftMonitor::new();
                 loop {
                     tokio::time::sleep(std::time::Duration::from_secs(5)).await;
-                    if !commands::SCHEDULER_PAUSED.load(std::sync::atomic::Ordering::Relaxed) {
+                    if sched_clone.is_shutting_down() {
+                        logging::log_info("scheduler", "Shutdown requested; stopping background ticker");
+                        break;
+                    }
+                    let drift = drift_monitor.check_and_advance();
+                    match drift {
+                        scheduler_runtime::DriftEvent::ClockJumpForward { jump_secs } => {
+                            let msg = format!("System clock jumped forward by {jump_secs}s (>5 min). Re-evaluating schedules.");
+                            logging::log_warn("clock", &msg);
+                            let _ = db_clone.add_activity_event("warning", None, None, "clock_jump_forward", &msg, None);
+                            events::emit_scheduler_state(&app_handle_clone2, sched_clone.is_paused(), false, Some(&msg));
+                            handle_missed_schedules(&db_clone, None);
+                        }
+                        scheduler_runtime::DriftEvent::ClockJumpBackward { jump_secs } => {
+                            let msg = format!("System clock rolled back by {}s (>5 min). Preventing duplicate catch-up.", jump_secs.abs());
+                            logging::log_warn("clock", &msg);
+                            let _ = db_clone.add_activity_event("warning", None, None, "clock_jump_backward", &msg, None);
+                            events::emit_scheduler_state(&app_handle_clone2, sched_clone.is_paused(), false, Some(&msg));
+                        }
+                        scheduler_runtime::DriftEvent::SleepWakeDetected { gap_secs } => {
+                            let msg = format!("System sleep/wake detected (gap: {gap_secs}s). Applying missed-schedule policy.");
+                            logging::log_info("clock", &msg);
+                            let _ = db_clone.add_activity_event("info", None, None, "sleep_wake_detected", &msg, None);
+                            events::emit_scheduler_state(&app_handle_clone2, sched_clone.is_paused(), false, Some(&msg));
+                            handle_missed_schedules(&db_clone, None);
+                        }
+                        scheduler_runtime::DriftEvent::None => {}
+                    }
+                    if !sched_clone.is_paused() && sched_clone.enter_job() {
                         let db_tick = db_clone.clone();
                         let locks_tick = locks_clone.clone();
                         let app_tick = app_handle_clone2.clone();
+                        let sched_tick = sched_clone.clone();
                         let _ = tauri::async_runtime::spawn_blocking(move || {
+                            let _ = scheduler_runtime::materialize_due_recurrences(&db_tick, now_secs());
+                            let snap_store = app_tick
+                                .path()
+                                .app_data_dir()
+                                .ok()
+                                .map(|d| snapshot_store::SnapshotStore::new(&d));
+                            dispatch_due_delivery_jobs(
+                                &db_tick,
+                                &locks_tick,
+                                snap_store.as_ref(),
+                                &app_tick,
+                                sched_tick.is_shutting_down(),
+                            );
                             let loop_notifier = move |title: &str, body: &str| {
                                 let _ = app_tick.notification()
                                     .builder()
@@ -520,6 +840,7 @@ pub fn run() {
                                     .show();
                             };
                             tick_scheduler(&db_tick, &locks_tick, Some(&loop_notifier));
+                            sched_tick.leave_job();
                         }).await;
                     }
                 }
@@ -587,6 +908,43 @@ pub fn run() {
             commands::open_app_data_dir,
             commands::get_app_preferences,
             commands::set_app_preferences,
+            commands::create_draft_snapshot,
+            commands::get_snapshot_status,
+            commands::compare_snapshot_to_worktree,
+            commands::diff_snapshot_file,
+            commands::revise_draft_snapshot,
+            commands::get_snapshot_storage_usage,
+            commands::gc_snapshots,
+            commands::get_execution_attempts,
+            commands::resolve_uncertain_attempt,
+            commands::list_remotes,
+            commands::list_local_commits,
+            commands::inspect_outgoing_commits,
+            commands::schedule_commit_job,
+            commands::schedule_push_job,
+            commands::schedule_commit_and_push_independent,
+            commands::schedule_batch_commit_and_push_at_end,
+            commands::execute_push_existing_now,
+            commands::list_repo_branches,
+            commands::schedule_existing_commit_push,
+            commands::list_delivery_jobs,
+            commands::cancel_delivery_job,
+            commands::reschedule_delivery_job,
+            commands::check_remote_delivery_job,
+            commands::retry_push_delivery_job,
+            commands::create_recurring_rule,
+            commands::update_recurring_rule,
+            commands::list_recurring_rules,
+            commands::toggle_recurring_rule,
+            commands::delete_recurring_rule,
+            commands::preview_recurring_occurrences,
+            commands::preview_recurring_draft,
+            commands::get_diagnostics_summary,
+            commands::export_diagnostics_bundle,
+            commands::get_log_directory,
+            commands::open_log_directory,
+            commands::get_shutdown_status,
+            commands::confirm_graceful_shutdown,
         ])
 
         .run(tauri::generate_context!())

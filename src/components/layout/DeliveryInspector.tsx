@@ -12,6 +12,13 @@ import {
   X,
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
+import { useAppearance } from "../../design-system/themes/themeEngine";
+import { AttemptHistorySection } from "../../features/delivery/AttemptHistorySection";
+import {
+  formatDateTime,
+  formatDeliveryModeLabel,
+  formatStatusLabel,
+} from "../../features/scheduling/scheduleUtils";
 import type { ChangeType, QueueItem, Repository } from "../../lib/ipc";
 import { cn } from "../../lib/utils";
 import { Badge, Button, IconButton, StatusIndicator, type StatusTone } from "../ui";
@@ -41,19 +48,6 @@ const CHANGE_BADGE: Record<ChangeType, { code: string; label: string; className:
     className: "text-[var(--color-info)] bg-[color-mix(in_srgb,var(--color-info)_12%,transparent)]",
   },
 };
-
-function formatMode(mode: string): string {
-  switch (mode) {
-    case "commit_only":
-      return "Commit only";
-    case "commit_and_push":
-      return "Commit & push";
-    case "push_at_end":
-      return "Push at end";
-    default:
-      return mode.replaceAll("_", " ");
-  }
-}
 
 function getTone(status: string): StatusTone {
   switch (status) {
@@ -87,6 +81,7 @@ export function DeliveryInspector({
   onOpenRepo: (repoId: number) => void;
   className?: string;
 }) {
+  const { timeFormat } = useAppearance();
   const [copiedField, setCopiedField] = useState<"path" | "hash" | null>(null);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -108,16 +103,26 @@ export function DeliveryInspector({
   const body = lines.slice(1).join("\n").trim();
 
   const scheduledFull = item.scheduled_time
-    ? new Date(item.scheduled_time * 1000).toLocaleString([], {
-        weekday: "short",
-        month: "short",
-        day: "numeric",
-        hour: "2-digit",
-        minute: "2-digit",
-      })
+    ? formatDateTime(item.scheduled_time, timeFormat)
     : "Pending schedule";
 
   const tone = getTone(item.status);
+  const statusLabel = formatStatusLabel(item.status);
+  const isPushPending = item.status === "PushPending";
+  const hasCommit = Boolean(item.commit_hash);
+  const pushedOutcomeText =
+    item.status === "Completed" || item.status === "Delivered"
+      ? "Yes"
+      : isPushPending
+        ? "Unknown — verify remote or retry push"
+        : item.status === "Failed" && hasCommit
+          ? "Unknown — check remote before retrying"
+          : "No";
+  const safeNextStep = isPushPending
+    ? "Commit already exists locally. Open the repository to check remote state or retry push without re-committing."
+    : hasCommit
+      ? "Open the repository to verify whether the commit reached the remote before retrying."
+      : "Review the repository state and error message before retrying.";
 
   return (
     <aside
@@ -152,7 +157,7 @@ export function DeliveryInspector({
         {/* Structured Property List (ChronoTask / Vetted inspired) */}
         <dl className="mt-5 flex flex-col gap-3 text-[13px]">
           <PropRow icon={<Layers aria-hidden="true" />} label="Status">
-            <StatusIndicator tone={tone} label={item.status} />
+            <StatusIndicator tone={tone} label={statusLabel} />
           </PropRow>
 
           <PropRow icon={<FolderGit2 aria-hidden="true" />} label="Repository">
@@ -194,7 +199,7 @@ export function DeliveryInspector({
           </PropRow>
 
           <PropRow icon={<ArrowUpRight aria-hidden="true" />} label="Mode">
-            <Badge variant="default">{formatMode(item.execution_mode)}</Badge>
+            <Badge variant="default">{formatDeliveryModeLabel(item.execution_mode)}</Badge>
           </PropRow>
 
           {item.commit_hash && (
@@ -220,21 +225,40 @@ export function DeliveryInspector({
           )}
         </dl>
 
-        {/* Recovery / Error Details */}
-        {item.last_error && (
+        {/* Structured Recovery / Status Explanation (Phase 4G.6) */}
+        {(item.last_error || item.status === "Paused" || item.status === "PushPending") && (
           <div
             role="alert"
-            className="mt-5 rounded-[var(--radius-control)] border border-[color-mix(in_srgb,var(--color-warning)_32%,transparent)] bg-[color-mix(in_srgb,var(--color-warning)_8%,transparent)] p-3"
+            className="mt-5 space-y-2 rounded-[var(--radius-control)] border border-[color-mix(in_srgb,var(--color-warning)_32%,transparent)] bg-[color-mix(in_srgb,var(--color-warning)_8%,transparent)] p-3"
           >
-            <div className="mb-1 flex items-center gap-1.5 text-[12px] font-semibold text-[var(--color-warning)]">
+            <div className="flex items-center gap-1.5 text-[12px] font-semibold text-[var(--color-warning)]">
               <AlertTriangle className="size-3.5 shrink-0" aria-hidden="true" />
-              <span>Recovery details</span>
+              <span>
+                {item.status === "PushPending" ? "Push pending recovery" : "Recovery details"}
+              </span>
             </div>
-            <p className="text-[12px] leading-[1.5] text-[var(--color-text)] break-words">
-              {item.last_error}
-            </p>
+            {item.last_error && (
+              <p className="text-[12px] leading-[1.5] text-[var(--color-text)] break-words">
+                {item.last_error}
+              </p>
+            )}
+            <dl className="grid grid-cols-[110px_minmax(0,1fr)] gap-y-1 border-t border-[color-mix(in_srgb,var(--color-warning)_20%,transparent)] pt-2 text-[11px]">
+              <dt className="text-[var(--color-tertiary)]">Commit created</dt>
+              <dd className="font-medium text-[var(--color-text)]">
+                {item.commit_hash
+                  ? `Yes (${item.commit_hash.slice(0, 8)})`
+                  : "No / check repository"}
+              </dd>
+              <dt className="text-[var(--color-tertiary)]">Pushed to remote</dt>
+              <dd className="font-medium text-[var(--color-text)]">{pushedOutcomeText}</dd>
+              <dt className="text-[var(--color-tertiary)]">Safe next step</dt>
+              <dd className="text-[var(--color-secondary)]">{safeNextStep}</dd>
+            </dl>
           </div>
         )}
+
+        {/* Execution Attempt History & Uncertain Recovery (Phase 5E) */}
+        <AttemptHistorySection itemId={item.id} />
 
         {/* Included Files (bounded scrollable list) */}
         <div className="mt-5 border-t border-[var(--color-border-subtle)] pt-4">

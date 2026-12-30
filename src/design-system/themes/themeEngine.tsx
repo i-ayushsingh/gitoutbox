@@ -5,18 +5,21 @@ export type ResolvedTheme = "graphite" | "oled" | "light";
 export type DensityMode = "comfortable" | "compact";
 export type MotionPreference = "system" | "full" | "reduced" | "off";
 export type TextScale = "90" | "100" | "110" | "125";
+export type TimeFormat = "system" | "12h" | "24h";
 
 export const APPEARANCE_STORAGE_KEYS = {
   theme: "gitoutbox.theme",
   density: "gitoutbox.density",
   motion: "gitoutbox.motion",
   textScale: "gitoutbox.text_scale",
+  timeFormat: "gitoutbox.time_format",
 } as const;
 
 const VALID_THEMES = new Set<ThemeChoice>(["graphite", "oled", "light", "system"]);
 const VALID_DENSITIES = new Set<DensityMode>(["comfortable", "compact"]);
 const VALID_MOTIONS = new Set<MotionPreference>(["system", "full", "reduced", "off"]);
 const VALID_SCALES = new Set<TextScale>(["90", "100", "110", "125"]);
+const VALID_TIME_FORMATS = new Set<TimeFormat>(["system", "12h", "24h"]);
 
 function safeRead<T extends string>(key: string, valid: Set<T>, fallback: T): T {
   try {
@@ -75,11 +78,14 @@ export interface AppearanceState {
   density: DensityMode;
   motion: MotionPreference;
   textScale: TextScale;
+  timeFormat: TimeFormat;
   effectiveReducedMotion: boolean;
   setTheme: (theme: ThemeChoice) => void;
   setDensity: (density: DensityMode) => void;
   setMotion: (motion: MotionPreference) => void;
   setTextScale: (scale: TextScale) => void;
+  setTimeFormat: (format: TimeFormat) => void;
+  resetAppearanceDefaults: () => void;
 }
 
 const AppearanceContext = createContext<AppearanceState | null>(null);
@@ -96,6 +102,9 @@ export function AppearanceProvider({ children }: { children: React.ReactNode }) 
   );
   const [textScale, setTextScaleState] = useState<TextScale>(() =>
     safeRead(APPEARANCE_STORAGE_KEYS.textScale, VALID_SCALES, "100"),
+  );
+  const [timeFormat, setTimeFormatState] = useState<TimeFormat>(() =>
+    safeRead(APPEARANCE_STORAGE_KEYS.timeFormat, VALID_TIME_FORMATS, "system"),
   );
   const [systemDark, setSystemDark] = useState<boolean>(() => getSystemPrefersDark());
   const [systemReduced, setSystemReduced] = useState<boolean>(() =>
@@ -147,6 +156,19 @@ export function AppearanceProvider({ children }: { children: React.ReactNode }) 
     safeWrite(APPEARANCE_STORAGE_KEYS.textScale, next);
   }, []);
 
+  const setTimeFormat = useCallback((next: TimeFormat) => {
+    setTimeFormatState(next);
+    safeWrite(APPEARANCE_STORAGE_KEYS.timeFormat, next);
+  }, []);
+
+  const resetAppearanceDefaults = useCallback(() => {
+    setTheme("graphite");
+    setDensity("comfortable");
+    setMotion("system");
+    setTextScale("100");
+    setTimeFormat("system");
+  }, [setTheme, setDensity, setMotion, setTextScale, setTimeFormat]);
+
   const value = useMemo<AppearanceState>(
     () => ({
       theme,
@@ -154,11 +176,14 @@ export function AppearanceProvider({ children }: { children: React.ReactNode }) 
       density,
       motion,
       textScale,
+      timeFormat,
       effectiveReducedMotion,
       setTheme,
       setDensity,
       setMotion,
       setTextScale,
+      setTimeFormat,
+      resetAppearanceDefaults,
     }),
     [
       theme,
@@ -166,11 +191,14 @@ export function AppearanceProvider({ children }: { children: React.ReactNode }) 
       density,
       motion,
       textScale,
+      timeFormat,
       effectiveReducedMotion,
       setTheme,
       setDensity,
       setMotion,
       setTextScale,
+      setTimeFormat,
+      resetAppearanceDefaults,
     ],
   );
 
@@ -188,10 +216,13 @@ export function useAppearance(): AppearanceState {
     density: "comfortable",
     motion: "system",
     textScale: "100",
+    timeFormat: "system",
     effectiveReducedMotion: getSystemPrefersReducedMotion(),
     setTheme: () => {},
     setDensity: () => {},
     setMotion: () => {},
     setTextScale: () => {},
+    setTimeFormat: () => {},
+    resetAppearanceDefaults: () => {},
   };
 }

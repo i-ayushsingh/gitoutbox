@@ -271,7 +271,7 @@ export function ChangesView({
     copyTimerRef.current = setTimeout(() => setCopiedPath(null), 1500);
   };
 
-  const handleFileListKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+  const handleFileListKeyDown = (e: React.KeyboardEvent<HTMLButtonElement>) => {
     if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
     const container = listRef.current;
     if (!container) return;
@@ -326,6 +326,7 @@ export function ChangesView({
         <button
           type="button"
           data-file-row-trigger="true"
+          onKeyDown={handleFileListKeyDown}
           onClick={() => {
             if (onInspectFile) {
               onInspectFile(change.path);
@@ -674,9 +675,9 @@ export function ChangesView({
       )}
 
       {/* Scrollable Explorer Body */}
-      <div
+      <section
+        aria-label="Changed files"
         ref={listRef}
-        onKeyDown={handleFileListKeyDown}
         className="min-h-0 flex-1 overflow-y-auto py-1"
       >
         {loading && allChanges.length === 0 ? (
@@ -712,7 +713,7 @@ export function ChangesView({
         ) : (
           visible.map((c) => renderFileRow(c, 0, true))
         )}
-      </div>
+      </section>
 
       {/* Compact Contextual Selection Action Bar */}
       {selected.size > 0 && (onCreateDraft || onBatchDraft) && (

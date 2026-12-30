@@ -1,15 +1,37 @@
-import { useEffect, useRef, useState } from "react";
-import { X, AlertTriangle, Settings } from "lucide-react";
+import { AlertTriangle, ArrowRight, Eye, GitBranch, Loader2, Trash2, X } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  assembleCommitMessage,
+  createMessageDraftFromRaw,
+  emptyMessageDraft,
+  isMessageDraftDirty,
+  type MessageDraft,
+  validateCommitMessage,
+} from "../features/composer/commitMessage";
+import { CommitMessageEditor, DirtyConfirmDialog } from "../features/composer/CommitMessageEditor";
 import type { QueueItem, QueueItemFile, Template } from "../lib/ipc";
-import { expandTemplate, usesSingleFileVariable } from "../lib/templates";
-import { Button } from "./ui";
-
-const LAST_TEMPLATE_KEY = "gitoutbox.lastTemplate";
+import { expandTemplate } from "../lib/templates";
+import { cn } from "../lib/utils";
+import { Badge, Button, IconButton } from "./ui";
 
 export interface ComposerTarget {
   files: QueueItemFile[];
   existing: QueueItem | null;
 }
+
+const CHANGE_BADGE: Record<QueueItemFile["change_type"], string> = {
+  modified: "M",
+  untracked: "U",
+  deleted: "D",
+  renamed: "R",
+};
+
+const CHANGE_COLOR: Record<QueueItemFile["change_type"], string> = {
+  modified: "text-[var(--color-warning)]",
+  untracked: "text-[var(--color-success)]",
+  deleted: "text-[var(--color-error)]",
+  renamed: "text-[var(--color-info)]",
+};
 
 export function ComposerDialog({
   open,
@@ -17,207 +39,333 @@ export function ComposerDialog({
   repoName,
   branch,
   templates,
+  overlay = false,
   onClose,
   onSave,
+  onInspectFile,
   onNavigateToTemplates,
+  onDirtyChange,
 }: {
   open: boolean;
   target: ComposerTarget | null;
   repoName: string;
   branch: string;
   templates: Template[];
+  /** Renders as slide-over overlay on narrow viewports, inline side panel on wide workspaces. */
+  overlay?: boolean;
   onClose: () => void;
   onSave: (
     id: number | null,
     commitMessage: string,
     files: QueueItemFile[],
   ) => Promise<void> | void;
+  onInspectFile?: (path: string) => void;
   onNavigateToTemplates?: () => void;
+  onDirtyChange?: (dirty: boolean) => void;
 }) {
   const existing = target?.existing ?? null;
-  const [message, setMessage] = useState("");
-  const [templateName, setTemplateName] = useState<string>("");
+  const [files, setFiles] = useState<QueueItemFile[]>([]);
+  const [messageDraft, setMessageDraft] = useState<MessageDraft>(() => emptyMessageDraft());
+  const initialDraftRef = useRef<MessageDraft>(emptyMessageDraft());
+  const initialFilesRef = useRef<QueueItemFile[]>([]);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
+  const [confirmDiscard, setConfirmDiscard] = useState(false);
+  const savingRef = useRef(false);
 
-  const latestTemplatesRef = useRef(templates);
-  latestTemplatesRef.current = templates;
+  // Initialize cleanly whenever a new target opens.
+  useEffect(() => {
+    if (!open || !target) return;
+    const initDraft = target.existing
+      ? createMessageDraftFromRaw(target.existing.commit_message)
+      : emptyMessageDraft();
+    const initFiles = [...target.files];
+    initialDraftRef.current = initDraft;
+    initialFilesRef.current = initFiles;
+    setMessageDraft(initDraft);
+    setFiles(initFiles);
+    setSaving(false);
+    savingRef.current = false;
+    setSaveError(null);
+    setConfirmDiscard(false);
+  }, [open, target]);
+
+  const filesDirty = useMemo(() => {
+    const a = initialFilesRef.current.map((f) => f.path).sort();
+    const b = files.map((f) => f.path).sort();
+    if (a.length !== b.length) return true;
+    return a.some((p, idx) => p !== b[idx]);
+  }, [files]);
+
+  const isDirty = useMemo(
+    () => open && (filesDirty || isMessageDraftDirty(messageDraft, initialDraftRef.current)),
+    [open, filesDirty, messageDraft],
+  );
+
+  useEffect(() => {
+    onDirtyChange?.(isDirty);
+    return () => onDirtyChange?.(false);
+  }, [isDirty, onDirtyChange]);
+
+  const rawMessage = useMemo(() => assembleCommitMessage(messageDraft), [messageDraft]);
+  const expandedMessage = useMemo(
+    () =>
+      expandTemplate(
+        rawMessage,
+        files.map((f) => ({ path: f.path })),
+        { repo: repoName, branch: branch || "main" },
+      ),
+    [rawMessage, files, repoName, branch],
+  );
+  const validation = useMemo(
+    () => validateCommitMessage(messageDraft, expandedMessage, files.length),
+    [messageDraft, expandedMessage, files.length],
+  );
+
+  const canSave = validation.errors.length === 0 && !saving && Boolean(expandedMessage.trim());
+
+  const requestClose = useCallback(() => {
+    if (savingRef.current) return;
+    if (isDirty) {
+      setConfirmDiscard(true);
+      return;
+    }
+    onClose();
+  }, [isDirty, onClose]);
 
   useEffect(() => {
     if (!open) return;
-    const t = target?.existing;
-    setMessage(t?.commit_message ?? "");
-    setSaving(false);
-    setSaveError(null);
-
-    // Restore last-used template preference without re-resetting on templates ref updates.
-    const available = latestTemplatesRef.current;
-    const last = localStorage.getItem(LAST_TEMPLATE_KEY);
-    if (last && available.some((tmpl) => tmpl.name === last)) {
-      setTemplateName(last);
-    } else if (available.length > 0) {
-      setTemplateName(available[0].name);
-    } else {
-      setTemplateName("");
-    }
-  }, [open, target]);
-
-  // When templates load after the dialog is already open, set default.
-  useEffect(() => {
-    if (open && templates.length > 0 && !templateName) {
-      const last = localStorage.getItem(LAST_TEMPLATE_KEY);
-      if (last && templates.some((t) => t.name === last)) {
-        setTemplateName(last);
-      } else {
-        setTemplateName(templates[0].name);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !confirmDiscard) {
+        e.stopPropagation();
+        requestClose();
       }
-    }
-  }, [open, templates, templateName]);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [open, confirmDiscard, requestClose]);
 
-  if (!open || !target) return null;
-
-  const files = target.files;
-
-  const applyTemplate = (name: string) => {
-    setTemplateName(name);
-    const tpl = templates.find((t) => t.name === name);
-    if (tpl) {
-      setMessage(tpl.template);
-      localStorage.setItem(LAST_TEMPLATE_KEY, name);
-    }
-  };
-
-  const preview = expandTemplate(
-    message,
-    files.map((f) => ({ path: f.path })),
-    { repo: repoName, branch },
-  );
-  const warnsSingleVar = files.length > 1 && usesSingleFileVariable(message);
-
-  const canSave = message.trim().length > 0 && files.length > 0 && !saving;
-
-  const save = async () => {
+  const handleSave = async () => {
+    if (!canSave || savingRef.current) return;
+    savingRef.current = true;
     setSaving(true);
     setSaveError(null);
     try {
-      await onSave(existing?.id ?? null, message.trim(), files);
+      await onSave(existing?.id ?? null, expandedMessage.trim(), files);
+      setConfirmDiscard(false);
       onClose();
     } catch (e) {
       setSaveError(String(e));
     } finally {
+      savingRef.current = false;
       setSaving(false);
     }
   };
 
-  return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4"
-      onClick={onClose}
+  const removeFile = (path: string) => {
+    setFiles((prev) => prev.filter((f) => f.path !== path));
+  };
+
+  if (!open || !target) return null;
+
+  const panelBody = (
+    <aside
+      aria-label={existing ? "Edit draft commit" : "New draft commit"}
+      className={cn(
+        "flex h-full min-h-0 flex-col bg-[var(--color-inspector)] text-[var(--color-text)]",
+        overlay
+          ? "w-full max-w-[440px] border-l border-[var(--color-border)] shadow-[var(--shadow-inspector)]"
+          : "w-full rounded-[var(--radius-inspector)] border border-[var(--color-border)] shadow-[var(--shadow-panel)]",
+      )}
     >
-      <div
-        className="w-full max-w-lg rounded-[var(--radius-dialog)] border border-[var(--color-border)] bg-[var(--color-surface)] shadow-xl"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="flex items-center justify-between border-b border-[var(--color-border)] px-4 py-3">
-          <span className="text-sm font-medium">
-            {existing ? "Edit draft commit" : "New draft commit"}
-          </span>
-          <button
-            onClick={onClose}
-            className="rounded p-1 text-[var(--color-muted)] hover:bg-[var(--color-surface-2)] hover:text-[var(--color-text)]"
-          >
-            <X className="h-4 w-4" />
-          </button>
-        </div>
-
-        <div className="space-y-3 px-4 py-3">
-          <div className="text-xs text-[var(--color-muted)]">
-            {files.length} {files.length === 1 ? "file" : "files"} in this draft
+      {/* Header */}
+      <div className="flex shrink-0 items-start justify-between gap-2 border-b border-[var(--color-border-subtle)] px-4 py-3">
+        <div className="min-w-0">
+          <div className="flex items-center gap-2">
+            <h2 className="truncate text-[16px] font-semibold tracking-[-0.01em] text-[var(--color-text)]">
+              {existing ? "Edit draft" : "Create draft"}
+            </h2>
+            <Badge variant="neutral" className="shrink-0 tabular-nums">
+              {files.length} {files.length === 1 ? "file" : "files"}
+            </Badge>
           </div>
-
-          {/* Template selection */}
-          {templates.length > 0 ? (
-            <label className="block">
-              <span className="mb-1 block text-[11px] uppercase tracking-wide text-[var(--color-faint)]">
-                Template
-              </span>
-              <select
-                value={templateName}
-                onChange={(e) => applyTemplate(e.target.value)}
-                className="w-full rounded-[var(--radius-control)] border border-[var(--color-border)] bg-[var(--color-surface-2)] px-2 py-1.5 text-xs outline-none focus:border-[var(--color-border-strong)]"
-              >
-                {templates.map((t) => (
-                  <option key={t.name} value={t.name}>
-                    {t.name}
-                  </option>
-                ))}
-              </select>
-            </label>
-          ) : (
-            <div className="flex items-center gap-2 rounded-[var(--radius-control)] border border-[var(--color-border)] bg-[var(--color-bg)] px-3 py-2 text-xs text-[var(--color-muted)]">
-              No templates yet.
-              {onNavigateToTemplates && (
-                <button
-                  onClick={onNavigateToTemplates}
-                  className="flex items-center gap-1 text-[var(--color-accent)] hover:underline"
-                >
-                  <Settings className="h-3 w-3" /> Create template
-                </button>
-              )}
-            </div>
-          )}
-
-          <label className="block">
-            <span className="mb-1 block text-[11px] uppercase tracking-wide text-[var(--color-faint)]">
-              Commit message
+          <div className="mt-1 flex items-center gap-2 text-[12px] text-[var(--color-secondary)]">
+            <span className="truncate">{repoName}</span>
+            <span className="text-[var(--color-border-strong)]">·</span>
+            <span className="inline-flex min-w-0 items-center gap-1 font-[family-name:var(--font-mono)] text-[11px]">
+              <GitBranch className="size-3 shrink-0" aria-hidden="true" />
+              <span className="truncate">{branch || "main"}</span>
             </span>
-            <textarea
-              value={message}
-              onChange={(e) => setMessage(e.target.value)}
-              rows={3}
-              className="w-full resize-none rounded-[var(--radius-control)] border border-[var(--color-border)] bg-[var(--color-surface-2)] px-2 py-1.5 font-[family-name:var(--font-mono)] text-xs outline-none focus:border-[var(--color-border-strong)]"
-            />
-          </label>
-
-          <div className="rounded-[var(--radius-control)] border border-[var(--color-border)] bg-[var(--color-bg)] px-2 py-1.5">
-            <div className="mb-1 text-[10px] uppercase tracking-wide text-[var(--color-faint)]">
-              Preview
-            </div>
-            <div className="font-[family-name:var(--font-mono)] text-xs text-[var(--color-text)]">
-              {preview}
-            </div>
           </div>
-
-          {warnsSingleVar && (
-            <div className="flex items-start gap-2 text-xs text-[var(--color-warn)]">
-              <AlertTriangle className="h-3.5 w-3.5 shrink-0 mt-0.5" />
-              <span>
-                This template uses single-file variables (like{" "}
-                <code className="bg-[var(--color-surface-2)] px-1 py-0.5 rounded text-[10px]">{`{stem}`}</code>{" "}
-                or{" "}
-                <code className="bg-[var(--color-surface-2)] px-1 py-0.5 rounded text-[10px]">{`{filename}`}</code>
-                ) but this draft has {files.length} files. These variables cannot resolve and are
-                replaced with placeholders.
-              </span>
-            </div>
-          )}
-          {saveError && (
-            <div className="flex items-center gap-2 rounded-[var(--radius-control)] border border-[var(--color-danger)] bg-[color-mix(in_srgb,var(--color-danger)_10%,transparent)] px-3 py-2 text-xs text-[var(--color-danger)]">
-              <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
-              <span>Failed to create draft: {saveError}</span>
-            </div>
-          )}
         </div>
-
-        <div className="flex justify-end gap-2 border-t border-[var(--color-border)] px-4 py-3">
-          <Button variant="ghost" onClick={onClose}>
-            Cancel
-          </Button>
-          <Button variant="primary" onClick={save} disabled={!canSave}>
-            {existing ? "Save" : "Create draft"}
-          </Button>
-        </div>
+        <IconButton label="Close composer" size="icon-sm" onClick={requestClose}>
+          <X aria-hidden="true" />
+        </IconButton>
       </div>
-    </div>
+
+      {/* Scrollable Body */}
+      <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-4 py-3.5">
+        <CommitMessageEditor
+          value={messageDraft}
+          onChange={setMessageDraft}
+          files={files}
+          repoName={repoName}
+          branch={branch}
+          templates={templates}
+          onNavigateToTemplates={onNavigateToTemplates}
+          compact
+          autoFocusTitle
+        />
+
+        {/* Included Files Review */}
+        <div>
+          <div className="mb-1.5 flex items-center justify-between">
+            <span className="text-[12px] font-medium text-[var(--color-secondary)]">
+              Included files ({files.length})
+            </span>
+            {filesDirty && (
+              <button
+                type="button"
+                onClick={() => setFiles([...initialFilesRef.current])}
+                className="cursor-pointer text-[11px] text-[var(--color-accent)] hover:underline"
+              >
+                Restore removed
+              </button>
+            )}
+          </div>
+          {files.length === 0 ? (
+            <div className="rounded-[9px] border border-dashed border-[var(--color-border)] bg-[var(--color-workspace)] px-3 py-4 text-center text-[12px] text-[var(--color-secondary)]">
+              No files remain in this draft. Saving is disabled until at least one file is included.
+            </div>
+          ) : (
+            <ul className="divide-y divide-[var(--color-border-subtle)] overflow-hidden rounded-[9px] border border-[var(--color-border-subtle)] bg-[var(--color-surface)]">
+              {files.map((f) => {
+                const slash = f.path.lastIndexOf("/");
+                const dir = slash >= 0 ? f.path.slice(0, slash) : "";
+                const name = slash >= 0 ? f.path.slice(slash + 1) : f.path;
+                return (
+                  <li
+                    key={f.path}
+                    className="group flex items-center gap-2 px-2.5 py-2 hover:bg-[var(--color-hover)]"
+                  >
+                    <span
+                      className={cn(
+                        "w-3.5 shrink-0 text-center font-[family-name:var(--font-mono)] text-[11px] font-semibold",
+                        CHANGE_COLOR[f.change_type],
+                      )}
+                      title={f.change_type}
+                    >
+                      {CHANGE_BADGE[f.change_type]}
+                    </span>
+                    <div className="min-w-0 flex-1">
+                      <div className="truncate font-[family-name:var(--font-mono)] text-[12px] text-[var(--color-text)]">
+                        {name}
+                      </div>
+                      {f.original_path ? (
+                        <div className="flex items-center gap-1 truncate font-[family-name:var(--font-mono)] text-[10px] text-[var(--color-tertiary)]">
+                          <span className="truncate">{f.original_path}</span>
+                          <ArrowRight className="size-2.5 shrink-0" aria-hidden="true" />
+                          <span className="truncate">{f.path}</span>
+                        </div>
+                      ) : dir ? (
+                        <div className="truncate font-[family-name:var(--font-mono)] text-[10px] text-[var(--color-tertiary)]">
+                          {dir}
+                        </div>
+                      ) : null}
+                    </div>
+                    <div className="flex shrink-0 items-center gap-0.5">
+                      {onInspectFile && (
+                        <IconButton
+                          label={`Inspect ${f.path}`}
+                          size="icon-sm"
+                          className="size-6 opacity-70 hover:opacity-100"
+                          onClick={() => onInspectFile(f.path)}
+                        >
+                          <Eye className="size-3.5" aria-hidden="true" />
+                        </IconButton>
+                      )}
+                      <IconButton
+                        label={`Remove ${f.path} from draft`}
+                        size="icon-sm"
+                        className="size-6 opacity-70 hover:text-[var(--color-error)] hover:opacity-100"
+                        onClick={() => removeFile(f.path)}
+                      >
+                        <Trash2 className="size-3.5" aria-hidden="true" />
+                      </IconButton>
+                    </div>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </div>
+
+        {saveError && (
+          <div
+            role="alert"
+            className="flex items-start gap-2 rounded-[8px] border border-[color-mix(in_srgb,var(--color-error)_35%,transparent)] bg-[color-mix(in_srgb,var(--color-error)_10%,var(--color-surface))] px-3 py-2 text-[12px] text-[var(--color-error)]"
+          >
+            <AlertTriangle className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
+            <span>Failed to save draft: {saveError}</span>
+          </div>
+        )}
+
+        <p className="text-[11px] leading-relaxed text-[var(--color-tertiary)]">
+          Saving a draft only records your message and file list locally. It will not stage, commit,
+          push, switch branches, or schedule delivery.
+        </p>
+      </div>
+
+      {/* Sticky Footer */}
+      <div className="flex shrink-0 items-center justify-between gap-2 border-t border-[var(--color-border-subtle)] bg-[var(--color-surface)] px-4 py-3">
+        <Button variant="ghost" size="sm" onClick={requestClose} disabled={saving}>
+          Cancel
+        </Button>
+        <Button variant="primary" size="sm" onClick={handleSave} disabled={!canSave}>
+          {saving ? (
+            <>
+              <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
+              Saving…
+            </>
+          ) : existing ? (
+            "Save draft"
+          ) : (
+            "Create draft"
+          )}
+        </Button>
+      </div>
+
+      <DirtyConfirmDialog
+        open={confirmDiscard}
+        description="You have unsaved edits in this draft composer. Discard them or continue editing."
+        canSave={canSave}
+        saveLabel={existing ? "Save draft" : "Create draft"}
+        onContinue={() => setConfirmDiscard(false)}
+        onDiscard={() => {
+          setConfirmDiscard(false);
+          onClose();
+        }}
+        onSave={() => {
+          setConfirmDiscard(false);
+          void handleSave();
+        }}
+      />
+    </aside>
   );
+
+  if (overlay) {
+    return (
+      <div className="fixed inset-0 z-40 flex justify-end bg-black/45">
+        <button
+          type="button"
+          aria-label="Close composer backdrop"
+          className="h-full flex-1 cursor-default border-0 bg-transparent"
+          onClick={requestClose}
+        />
+        {panelBody}
+      </div>
+    );
+  }
+
+  return panelBody;
 }

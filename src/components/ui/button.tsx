@@ -4,7 +4,7 @@ import * as React from "react";
 import { cn } from "../../lib/utils";
 
 export const buttonVariants = cva(
-  "relative inline-flex shrink-0 items-center justify-center gap-1.5 rounded-[var(--radius-control)] font-medium whitespace-nowrap select-none cursor-pointer transition-[background-color,border-color,color,transform] duration-[var(--duration-100)] ease-[var(--ease-standard)] active:duration-[var(--duration-75)] active:scale-[0.99] focus-visible:outline-2 focus-visible:outline-[var(--color-focus)] focus-visible:outline-offset-2 disabled:pointer-events-none disabled:opacity-50 disabled:text-[var(--color-disabled)]",
+  "relative inline-flex shrink-0 items-center justify-center gap-1.5 rounded-[var(--radius-control)] font-medium whitespace-nowrap select-none cursor-pointer transition-[background-color,border-color,color,transform] duration-[var(--duration-100)] ease-[var(--ease-standard)] active:duration-[var(--duration-75)] active:scale-[0.99] focus-visible:outline-2 focus-visible:outline-[var(--color-focus)] focus-visible:outline-offset-2 disabled:pointer-events-none disabled:cursor-not-allowed disabled:bg-[var(--color-elevated)] disabled:text-[var(--color-secondary)] disabled:border-[var(--color-border)] disabled:opacity-75",
   {
     variants: {
       variant: {

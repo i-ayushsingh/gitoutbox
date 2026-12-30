@@ -21,9 +21,8 @@ vi.mock("../src/lib/ipc", async (importOriginal) => {
 import { DraftsView } from "../src/components/DraftsView";
 
 describe("DraftsView", () => {
-  it("groups unscheduled drafts under Pending Schedule and guards bulk actions", async () => {
+  it("groups unscheduled drafts under Pending Schedule and confirms bulk delete safely", async () => {
     const user = userEvent.setup();
-    const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(false);
     removeQueueItemMock.mockClear();
 
     render(
@@ -49,13 +48,14 @@ describe("DraftsView", () => {
 
     expect(screen.getByText(/Pending Schedule/)).toBeInTheDocument();
 
-    await user.click(screen.getByRole("button", { name: "Select all" }));
-    expect(screen.getByRole("button", { name: /Run Now/i })).toBeDisabled();
+    await user.click(screen.getByRole("checkbox", { name: "Select all visible drafts" }));
+    expect(screen.queryByRole("button", { name: /Run now/i })).not.toBeInTheDocument();
 
-    await user.click(screen.getByRole("button", { name: /Delete Selected/i }));
-    expect(confirmSpy).toHaveBeenCalledOnce();
+    await user.click(screen.getByRole("button", { name: /^Delete$/i }));
+    expect(screen.getByText(/Delete 1 selected items\?/i)).toBeInTheDocument();
+    expect(screen.getByText(/working-tree files will/i)).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
     expect(removeQueueItemMock).not.toHaveBeenCalled();
-
-    confirmSpy.mockRestore();
   });
 });

@@ -1,28 +1,38 @@
-import { useEffect, useMemo, useState } from "react";
 import {
   AlertTriangle,
+  ArrowUpRight,
+  CalendarClock,
+  Check,
+  CheckCircle2,
+  Copy,
+  FilePen,
+  FilePlus,
+  FolderGit2,
+  Info,
+  RefreshCw,
+  RotateCcw,
   ScrollText,
   Search,
-  CheckCircle2,
-  XCircle,
-  CalendarClock,
-  RotateCcw,
-  FolderGit2,
   Sliders,
   Terminal,
-  Copy,
-  Check,
+  X,
+  XCircle,
   Zap,
-  FilePlus,
-  FilePen,
-  ArrowUpRight,
-  type Info,
 } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useAppearance } from "../design-system/themes/themeEngine";
+import {
+  formatExactDateTime,
+  formatShortTime,
+  parseLocalDateTime,
+} from "../features/scheduling/scheduleUtils";
 import { api, type ActivityEvent, type Repository } from "../lib/ipc";
-import { EmptyState, Badge, Button, Mono } from "./ui";
+import { cn } from "../lib/utils";
+import { Badge, Button, EmptyState, ErrorState, IconButton, Input, LoadingState, Mono } from "./ui";
 
 type MainTab = "timeline" | "logs";
-type CategoryFilter = "all" | "scheduled" | "executed" | "failed" | "skipped" | "system";
+type CategoryFilter = "all" | "executed" | "scheduled" | "failed" | "skipped" | "system";
+type DateRangePreset = "all" | "today" | "7d" | "30d" | "custom";
 
 const INTERNAL_EVENT_TYPES = new Set([
   "execution_started",
@@ -33,17 +43,24 @@ const INTERNAL_EVENT_TYPES = new Set([
   "batch_started",
 ]);
 
-interface EventCategory {
-  title: string;
-  icon: typeof Info;
-  badgeVariant: "default" | "ok" | "warn" | "danger" | "accent" | "faint";
-  categoryGroup: "scheduled" | "executed" | "failed" | "skipped" | "system";
+function sanitizeDiagnostic(raw: string): string {
+  return raw
+    .replace(/(https?:\/\/)[^@\s/]+@/gi, "$1[REDACTED]@")
+    .replace(/(authorization:\s*(?:bearer|basic)\s+)\S+/gi, "$1[REDACTED]")
+    .replace(/([?&](?:token|access_token|key|password|secret)=)[^&\s]+/gi, "$1[REDACTED]");
 }
 
-function getEventCategory(event: ActivityEvent): EventCategory {
-  const type = event.event_type?.toLowerCase() || "";
-  const msg = event.message?.toLowerCase() || "";
-  const level = event.level?.toLowerCase() || "";
+interface EventMeta {
+  title: string;
+  icon: typeof Info;
+  variant: "neutral" | "info" | "success" | "warning" | "error";
+  group: Exclude<CategoryFilter, "all">;
+}
+
+function getEventMeta(event: ActivityEvent): EventMeta {
+  const type = event.event_type?.toLowerCase() ?? "";
+  const msg = event.message?.toLowerCase() ?? "";
+  const level = event.level?.toLowerCase() ?? "";
 
   if (
     level === "error" ||
@@ -52,492 +69,697 @@ function getEventCategory(event: ActivityEvent): EventCategory {
     msg.includes("failed") ||
     msg.includes("error")
   ) {
-    return {
-      title: "Execution Failed",
-      icon: XCircle,
-      badgeVariant: "danger",
-      categoryGroup: "failed",
-    };
+    return { title: "Execution failed", icon: XCircle, variant: "error", group: "failed" };
   }
   if (type === "push_deferred") {
-    return {
-      title: "Push Deferred",
-      icon: CalendarClock,
-      badgeVariant: "accent",
-      categoryGroup: "scheduled",
-    };
+    return { title: "Push deferred", icon: CalendarClock, variant: "info", group: "scheduled" };
   }
   if (type === "push_retry") {
-    return {
-      title: "Push Retried",
-      icon: RotateCcw,
-      badgeVariant: "warn",
-      categoryGroup: "executed",
-    };
-  }
-  if (type === "push_started") {
-    return {
-      title: "Push Started",
-      icon: ArrowUpRight,
-      badgeVariant: "default",
-      categoryGroup: "executed",
-    };
+    return { title: "Push retried", icon: RotateCcw, variant: "warning", group: "executed" };
   }
   if (type === "push_succeeded") {
-    return {
-      title: "Push Completed",
-      icon: ArrowUpRight,
-      badgeVariant: "ok",
-      categoryGroup: "executed",
-    };
+    return { title: "Push completed", icon: ArrowUpRight, variant: "success", group: "executed" };
   }
   if (type === "completed" || type.includes("executed") || type === "commit_created") {
-    return {
-      title: "Commit Executed",
-      icon: CheckCircle2,
-      badgeVariant: "ok",
-      categoryGroup: "executed",
-    };
+    return { title: "Commit executed", icon: CheckCircle2, variant: "success", group: "executed" };
   }
-  if (type === "missed_schedule_skipped" || type.includes("skipped") || msg.includes("skipped")) {
-    return {
-      title: "Commit Skipped",
-      icon: RotateCcw,
-      badgeVariant: "warn",
-      categoryGroup: "skipped",
-    };
+  if (type === "missed_schedule_skipped" || type.includes("skipped")) {
+    return { title: "Schedule skipped", icon: RotateCcw, variant: "warning", group: "skipped" };
   }
   if (type === "missed_schedule_paused") {
     return {
-      title: "Missed Schedule Paused",
+      title: "Missed schedule paused",
       icon: AlertTriangle,
-      badgeVariant: "warn",
-      categoryGroup: "failed",
+      variant: "warning",
+      group: "failed",
     };
   }
-  if (
-    type === "missed_schedule_redistributed" ||
-    type.includes("rescheduled") ||
-    msg.includes("rescheduled")
-  ) {
-    return {
-      title: "Commit Rescheduled",
-      icon: RotateCcw,
-      badgeVariant: "warn",
-      categoryGroup: "scheduled",
-    };
+  if (type === "missed_schedule_redistributed" || type.includes("rescheduled")) {
+    return { title: "Rescheduled", icon: RotateCcw, variant: "warning", group: "scheduled" };
   }
-  if (
-    type === "missed_schedule_run_immediately" ||
-    type.includes("scheduled") ||
-    msg.includes("scheduled")
-  ) {
-    return {
-      title: "Commit Scheduled",
-      icon: CalendarClock,
-      badgeVariant: "accent",
-      categoryGroup: "scheduled",
-    };
+  if (type.includes("scheduled")) {
+    return { title: "Commit scheduled", icon: CalendarClock, variant: "info", group: "scheduled" };
   }
   if (type === "reconciliation_completed") {
     return {
-      title: "Recovery Completed",
+      title: "Recovery completed",
       icon: RotateCcw,
-      badgeVariant: "ok",
-      categoryGroup: "system",
+      variant: "success",
+      group: "system",
     };
   }
-  if (
-    type.includes("repo_add") ||
-    msg.includes("added repository") ||
-    msg.includes("add_repository")
-  ) {
-    return {
-      title: "Repository Added",
-      icon: FolderGit2,
-      badgeVariant: "default",
-      categoryGroup: "system",
-    };
+  if (type.includes("repo_add") || msg.includes("added repository")) {
+    return { title: "Repository added", icon: FolderGit2, variant: "neutral", group: "system" };
   }
-  if (type.includes("repo_remove") || msg.includes("removed repository")) {
-    return {
-      title: "Repository Removed",
-      icon: FolderGit2,
-      badgeVariant: "danger",
-      categoryGroup: "system",
-    };
+  if (type.includes("draft_create")) {
+    return { title: "Draft created", icon: FilePlus, variant: "neutral", group: "system" };
   }
-  if (type.includes("draft_create") || msg.includes("created draft")) {
-    return {
-      title: "Draft Created",
-      icon: FilePlus,
-      badgeVariant: "default",
-      categoryGroup: "system",
-    };
+  if (type.includes("draft_edit")) {
+    return { title: "Draft updated", icon: FilePen, variant: "neutral", group: "system" };
   }
-  if (type.includes("draft_edit") || msg.includes("updated draft")) {
-    return {
-      title: "Draft Edited",
-      icon: FilePen,
-      badgeVariant: "default",
-      categoryGroup: "system",
-    };
+  if (type.includes("scheduler_")) {
+    return { title: "Scheduler state", icon: Zap, variant: "info", group: "system" };
   }
-  if (type.includes("settings") || msg.includes("settings")) {
-    return {
-      title: "Settings Changed",
-      icon: Sliders,
-      badgeVariant: "faint",
-      categoryGroup: "system",
-    };
+  if (type.includes("settings")) {
+    return { title: "Settings updated", icon: Sliders, variant: "neutral", group: "system" };
   }
-
-  return {
-    title: event.event_type || "System Activity",
-    icon: Zap,
-    badgeVariant: "default",
-    categoryGroup: "system",
-  };
+  return { title: event.event_type || "Event", icon: Info, variant: "neutral", group: "system" };
 }
 
-function getDateGroup(epoch: number): string {
-  const date = new Date(epoch * 1000);
+function getDateHeading(epochSec: number): string {
+  const dt = new Date(epochSec * 1000);
   const now = new Date();
-  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-  const yesterday = new Date(today);
-  yesterday.setDate(yesterday.getDate() - 1);
-  const lastWeek = new Date(today);
-  lastWeek.setDate(lastWeek.getDate() - 7);
-
-  if (date >= today) return "Today";
-  if (date >= yesterday) return "Yesterday";
-  if (date >= lastWeek) return "Last 7 Days";
-  return "Older";
+  const startToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const startTarget = new Date(dt.getFullYear(), dt.getMonth(), dt.getDate()).getTime();
+  if (startTarget === startToday) return "Today";
+  if (startTarget === startToday - 86_400_000) return "Yesterday";
+  return dt.toLocaleDateString([], { weekday: "short", month: "short", day: "numeric" });
 }
 
-export function ActivityView() {
+export function ActivityView({
+  repositories,
+  onSelectRepo,
+}: {
+  repositories?: Repository[];
+  onSelectRepo?: (repoId: number) => void;
+} = {}) {
+  const { timeFormat } = useAppearance();
+  const [loadedRepos, setLoadedRepos] = useState<Repository[]>(repositories ?? []);
+  useEffect(() => {
+    if (repositories) {
+      setLoadedRepos(repositories);
+      return;
+    }
+    api
+      .listRepositories()
+      .then((list) => setLoadedRepos(list))
+      .catch(() => {});
+  }, [repositories]);
+  const repoList = repositories ?? loadedRepos;
   const [activeTab, setActiveTab] = useState<MainTab>("timeline");
   const [events, setEvents] = useState<ActivityEvent[]>([]);
-  const [repositories, setRepositories] = useState<Repository[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
   const [categoryFilter, setCategoryFilter] = useState<CategoryFilter>("all");
-  const [logsLevelFilter, setLogsLevelFilter] = useState<string>("all");
-  const [copiedLogs, setCopiedLogs] = useState(false);
+  const [dateRange, setDateRange] = useState<DateRangePreset>("all");
+  const [customFrom, setCustomFrom] = useState("");
+  const [customTo, setCustomTo] = useState("");
+  const [repoFilter, setRepoFilter] = useState<string>("all");
+  const [logLevel, setLogLevel] = useState<"all" | "info" | "warning" | "error">("all");
+  const [inspectedId, setInspectedId] = useState<number | null>(null);
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [isWide, setIsWide] = useState(true);
+  const [containerEl, setContainerEl] = useState<HTMLDivElement | null>(null);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  useEffect(() => {
-    Promise.all([api.listActivityEvents(300), api.listRepositories()])
-      .then(([evs, repos]) => {
-        setEvents(evs);
-        setRepositories(repos);
+  const formatExactTime = useCallback(
+    (epochSec: number) => formatExactDateTime(epochSec, timeFormat),
+    [timeFormat],
+  );
+
+  const load = useCallback(() => {
+    setLoading(true);
+    setError(null);
+    api
+      .listActivityEvents(300)
+      .then((list) => {
+        setEvents(list);
+        setLoading(false);
       })
-      .catch(() => {
-        setEvents([]);
-        setRepositories([]);
+      .catch((e) => {
+        setError(String(e));
+        setLoading(false);
       });
   }, []);
 
-  const repoMap = useMemo(() => {
-    const map = new Map<number, string>();
-    for (const r of repositories) map.set(r.id, r.name);
-    return map;
-  }, [repositories]);
+  useEffect(load, [load]);
 
-  // Filter high-level timeline events (hiding low-level internal steps)
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!containerEl || typeof ResizeObserver === "undefined") return;
+    const update = () => {
+      const w = containerEl.getBoundingClientRect().width;
+      if (w > 0) setIsWide(w >= 920);
+    };
+    update();
+    const ro = new ResizeObserver(update);
+    ro.observe(containerEl);
+    return () => ro.disconnect();
+  }, [containerEl]);
+
+  const dateBounds = useMemo((): { fromSec: number | null; toSec: number | null } => {
+    const now = new Date();
+    const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+    switch (dateRange) {
+      case "today":
+        return {
+          fromSec: Math.floor(startOfToday / 1000),
+          toSec: Math.floor((startOfToday + 86_400_000) / 1000),
+        };
+      case "7d":
+        return {
+          fromSec: Math.floor((startOfToday - 6 * 86_400_000) / 1000),
+          toSec: null,
+        };
+      case "30d":
+        return {
+          fromSec: Math.floor((startOfToday - 29 * 86_400_000) / 1000),
+          toSec: null,
+        };
+      case "custom": {
+        const fromDt = customFrom ? parseLocalDateTime(customFrom, "00:00") : null;
+        const toDt = customTo ? parseLocalDateTime(customTo, "23:59") : null;
+        return {
+          fromSec: fromDt ? Math.floor(fromDt.getTime() / 1000) : null,
+          toSec: toDt ? Math.floor(toDt.getTime() / 1000) + 59 : null,
+        };
+      }
+      default:
+        return { fromSec: null, toSec: null };
+    }
+  }, [dateRange, customFrom, customTo]);
+
+  const matchesDateRange = useCallback(
+    (ts: number) => {
+      if (dateBounds.fromSec != null && ts < dateBounds.fromSec) return false;
+      if (dateBounds.toSec != null && ts > dateBounds.toSec) return false;
+      return true;
+    },
+    [dateBounds],
+  );
+
+  const repoMap = useMemo(() => new Map(repoList.map((r) => [r.id, r])), [repoList]);
+
   const timelineEvents = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return events.filter((e) => {
-      const type = e.event_type?.toLowerCase() || "";
-      if (INTERNAL_EVENT_TYPES.has(type)) return false;
-
-      const cat = getEventCategory(e);
-      if (categoryFilter !== "all" && cat.categoryGroup !== categoryFilter) {
-        return false;
-      }
-
-      if (q) {
-        const repoName = e.repository_id ? repoMap.get(e.repository_id) || "" : "";
-        const matchRepo = repoName.toLowerCase().includes(q);
-        const matchMsg =
-          (e.commit_message || "").toLowerCase().includes(q) || e.message.toLowerCase().includes(q);
-        const matchHash = (e.commit_hash || "").toLowerCase().includes(q);
-        const matchDate = new Date(e.ts * 1000).toLocaleDateString().includes(q);
-        return matchRepo || matchMsg || matchHash || matchDate;
-      }
-
-      return true;
+      if (INTERNAL_EVENT_TYPES.has(e.event_type) && e.level !== "error") return false;
+      if (!matchesDateRange(e.ts)) return false;
+      const meta = getEventMeta(e);
+      if (categoryFilter !== "all" && meta.group !== categoryFilter) return false;
+      if (repoFilter !== "all" && String(e.repository_id ?? "") !== repoFilter) return false;
+      if (!q) return true;
+      const repoName = e.repository_id ? (repoMap.get(e.repository_id)?.name ?? "") : "";
+      return (
+        e.message.toLowerCase().includes(q) ||
+        (e.commit_message?.toLowerCase().includes(q) ?? false) ||
+        (e.commit_hash?.toLowerCase().includes(q) ?? false) ||
+        e.event_type.toLowerCase().includes(q) ||
+        repoName.toLowerCase().includes(q)
+      );
     });
-  }, [events, searchQuery, categoryFilter, repoMap]);
+  }, [events, categoryFilter, repoFilter, searchQuery, repoMap, matchesDateRange]);
 
-  // Group timeline events by date
-  const groupedTimeline = useMemo(() => {
+  const grouped = useMemo(() => {
     const map = new Map<string, ActivityEvent[]>();
     for (const e of timelineEvents) {
-      const group = getDateGroup(e.ts);
-      if (!map.has(group)) map.set(group, []);
-      map.get(group)!.push(e);
+      const key = getDateHeading(e.ts);
+      const list = map.get(key) ?? [];
+      list.push(e);
+      map.set(key, list);
     }
     return map;
   }, [timelineEvents]);
 
-  // Filtered raw logs for System Logs tab
-  const rawLogs = useMemo(() => {
+  const logEvents = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return events.filter((e) => {
-      if (logsLevelFilter !== "all" && e.level.toLowerCase() !== logsLevelFilter) {
-        return false;
-      }
-      if (q) {
-        return (
-          e.message.toLowerCase().includes(q) ||
-          (e.event_type || "").toLowerCase().includes(q) ||
-          (e.commit_message || "").toLowerCase().includes(q)
-        );
-      }
-      return true;
+      if (!matchesDateRange(e.ts)) return false;
+      if (logLevel !== "all" && e.level.toLowerCase() !== logLevel) return false;
+      if (repoFilter !== "all" && String(e.repository_id ?? "") !== repoFilter) return false;
+      if (!q) return true;
+      return (
+        e.message.toLowerCase().includes(q) ||
+        e.event_type.toLowerCase().includes(q) ||
+        (e.metadata?.toLowerCase().includes(q) ?? false) ||
+        (e.commit_hash?.toLowerCase().includes(q) ?? false)
+      );
     });
-  }, [events, searchQuery, logsLevelFilter]);
+  }, [events, logLevel, repoFilter, searchQuery, matchesDateRange]);
 
-  const handleCopyLogs = () => {
-    const text = rawLogs
-      .map(
-        (e) =>
-          `[${new Date(e.ts * 1000).toISOString()}] [${e.level.toUpperCase()}] ${e.event_type}: ${e.message}`,
-      )
-      .join("\n");
-    navigator.clipboard.writeText(text);
-    setCopiedLogs(true);
-    setTimeout(() => setCopiedLogs(false), 1200);
+  const inspected = useMemo(
+    () => (inspectedId == null ? null : (events.find((e) => e.id === inspectedId) ?? null)),
+    [events, inspectedId],
+  );
+
+  const copyText = (value: string, key: string) => {
+    navigator.clipboard?.writeText(value).catch(() => {});
+    setCopiedKey(key);
+    if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+    copyTimerRef.current = setTimeout(() => setCopiedKey((k) => (k === key ? null : k)), 1400);
   };
 
-  return (
-    <div className="flex h-full min-h-0 flex-col bg-[var(--color-bg)] select-none">
-      {/* Header & Sub-navigation Tabs */}
-      <header className="flex shrink-0 flex-wrap items-center justify-between border-b border-[var(--color-border)] px-4 py-2.5 bg-[var(--color-surface)] gap-2">
-        <div className="flex items-center gap-1">
-          <button
-            onClick={() => setActiveTab("timeline")}
-            className={`flex items-center gap-1.5 rounded-[var(--radius-control)] px-3 py-1.5 text-xs font-semibold transition-all duration-150 cursor-pointer ${
-              activeTab === "timeline"
-                ? "bg-[var(--color-surface-2)] text-[var(--color-text)] border border-[var(--color-border-strong)] shadow-sm"
-                : "text-[var(--color-muted)] hover:text-[var(--color-text)] hover:bg-[var(--color-surface-2)]"
-            }`}
-          >
-            <ScrollText
-              className={`h-3.5 w-3.5 ${activeTab === "timeline" ? "text-[var(--color-accent)]" : ""}`}
-            />
-            Activity Timeline
-          </button>
-          <button
-            onClick={() => setActiveTab("logs")}
-            className={`flex items-center gap-1.5 rounded-[var(--radius-control)] px-3 py-1.5 text-xs font-semibold transition-all duration-150 cursor-pointer ${
-              activeTab === "logs"
-                ? "bg-[var(--color-surface-2)] text-[var(--color-text)] border border-[var(--color-border-strong)] shadow-sm"
-                : "text-[var(--color-muted)] hover:text-[var(--color-text)] hover:bg-[var(--color-surface-2)]"
-            }`}
-          >
-            <Terminal
-              className={`h-3.5 w-3.5 ${activeTab === "logs" ? "text-[var(--color-accent)]" : ""}`}
-            />
-            System Logs
-          </button>
+  const inspectorPanel = inspected ? (
+    <aside
+      aria-label="Activity details"
+      className={cn(
+        "flex h-full min-h-0 flex-col bg-[var(--color-inspector)] text-[var(--color-text)]",
+        isWide
+          ? "w-[360px] shrink-0 rounded-[var(--radius-inspector)] border border-[var(--color-border)] shadow-[var(--shadow-panel)]"
+          : "w-full max-w-[400px] border-l border-[var(--color-border)] shadow-[var(--shadow-inspector)]",
+      )}
+    >
+      <div className="flex shrink-0 items-start justify-between gap-2 border-b border-[var(--color-border-subtle)] bg-[var(--color-surface)] px-4 py-3">
+        <div className="min-w-0">
+          <Badge variant={getEventMeta(inspected).variant}>{getEventMeta(inspected).title}</Badge>
+          <p className="mt-1.5 font-[family-name:var(--font-mono)] text-[11px] text-[var(--color-tertiary)]">
+            {formatExactTime(inspected.ts)}
+          </p>
         </div>
+        <IconButton
+          label="Close activity inspector"
+          size="icon-sm"
+          onClick={() => setInspectedId(null)}
+        >
+          <X aria-hidden="true" />
+        </IconButton>
+      </div>
 
-        {/* Global Search */}
-        <div className="relative">
-          <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-[var(--color-faint)]" />
-          <input
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder={
-              activeTab === "timeline"
-                ? "Search activity (repo, message, hash)..."
-                : "Search log entries..."
-            }
-            className="w-64 rounded-[var(--radius-control)] border border-[var(--color-border)] bg-[var(--color-surface-2)] py-1 pl-8 pr-3 text-xs outline-none placeholder:text-[var(--color-faint)] focus:border-[var(--color-border-strong)]"
-          />
-        </div>
-      </header>
-
-      {/* Main Content Area */}
-      {activeTab === "timeline" ? (
-        <div className="flex flex-1 flex-col min-h-0">
-          {/* Category Filter Pills */}
-          <div className="flex shrink-0 items-center gap-1 border-b border-[var(--color-border)] px-4 py-2 text-xs bg-[var(--color-surface)]">
-            {(
-              [
-                { id: "all", label: "All Events" },
-                { id: "scheduled", label: "Scheduled" },
-                { id: "executed", label: "Executed" },
-                { id: "failed", label: "Failed" },
-                { id: "skipped", label: "Skipped" },
-                { id: "system", label: "System" },
-              ] as const
-            ).map(({ id, label }) => (
-              <button
-                key={id}
-                onClick={() => setCategoryFilter(id)}
-                className={`rounded-[var(--radius-control)] px-2.5 py-1 text-[11px] font-medium transition-colors cursor-pointer ${
-                  categoryFilter === id
-                    ? "bg-[var(--color-surface-2)] text-[var(--color-text)] font-semibold border border-[var(--color-border-strong)]"
-                    : "text-[var(--color-muted)] hover:text-[var(--color-text)] hover:bg-[var(--color-surface-2)]"
-                }`}
-              >
-                {label}
-              </button>
-            ))}
-            <span className="ml-auto text-[11px] text-[var(--color-faint)]">
-              {timelineEvents.length} {timelineEvents.length === 1 ? "event" : "events"}
+      <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-4 py-3.5 text-[12px]">
+        {inspected.commit_message && (
+          <div>
+            <span className="mb-1 block text-[11px] font-medium uppercase tracking-[0.06em] text-[var(--color-tertiary)]">
+              Commit message
             </span>
+            <pre className="whitespace-pre-wrap break-words rounded-[8px] border border-[var(--color-border-subtle)] bg-[var(--color-workspace)] px-3 py-2 font-[family-name:var(--font-mono)] text-[12px] text-[var(--color-text)]">
+              {inspected.commit_message}
+            </pre>
+          </div>
+        )}
+
+        <div>
+          <span className="mb-1 block text-[11px] font-medium uppercase tracking-[0.06em] text-[var(--color-tertiary)]">
+            Event message
+          </span>
+          <p className="rounded-[8px] border border-[var(--color-border-subtle)] bg-[var(--color-workspace)] px-3 py-2 leading-relaxed text-[var(--color-text)] break-words">
+            {sanitizeDiagnostic(inspected.message)}
+          </p>
+        </div>
+
+        <dl className="grid grid-cols-[100px_minmax(0,1fr)] gap-y-2">
+          <dt className="text-[var(--color-tertiary)]">Event type</dt>
+          <dd className="truncate font-[family-name:var(--font-mono)] text-[var(--color-text)]">
+            {inspected.event_type}
+          </dd>
+          <dt className="text-[var(--color-tertiary)]">Level</dt>
+          <dd className="capitalize text-[var(--color-text)]">{inspected.level}</dd>
+          {inspected.repository_id != null && (
+            <>
+              <dt className="text-[var(--color-tertiary)]">Repository</dt>
+              <dd className="truncate text-[var(--color-text)]">
+                {repoMap.get(inspected.repository_id)?.name ??
+                  `Repository #${inspected.repository_id} (removed)`}
+              </dd>
+            </>
+          )}
+          {inspected.commit_hash && (
+            <>
+              <dt className="text-[var(--color-tertiary)]">Commit hash</dt>
+              <dd className="flex items-center gap-1.5 font-[family-name:var(--font-mono)] text-[var(--color-text)]">
+                <span className="truncate">{inspected.commit_hash.slice(0, 12)}</span>
+                <IconButton
+                  label="Copy commit hash"
+                  size="icon-sm"
+                  className="size-5"
+                  onClick={() => copyText(inspected.commit_hash ?? "", "hash")}
+                >
+                  {copiedKey === "hash" ? (
+                    <Check className="size-3 text-[var(--color-success)]" aria-hidden="true" />
+                  ) : (
+                    <Copy className="size-3" aria-hidden="true" />
+                  )}
+                </IconButton>
+              </dd>
+            </>
+          )}
+        </dl>
+
+        {inspected.metadata && (
+          <div>
+            <span className="mb-1 block text-[11px] font-medium uppercase tracking-[0.06em] text-[var(--color-tertiary)]">
+              Details
+            </span>
+            <pre className="max-h-48 overflow-auto whitespace-pre-wrap break-words rounded-[8px] border border-[var(--color-border-subtle)] bg-[var(--color-workspace)] px-3 py-2 font-[family-name:var(--font-mono)] text-[11px] text-[var(--color-secondary)]">
+              {sanitizeDiagnostic(inspected.metadata)}
+            </pre>
+          </div>
+        )}
+      </div>
+
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-[var(--color-border-subtle)] bg-[var(--color-surface)] px-4 py-3">
+        <Button
+          variant="outline"
+          size="sm"
+          onClick={() =>
+            copyText(
+              sanitizeDiagnostic(
+                `[${inspected.level.toUpperCase()}] ${inspected.event_type}\nTime: ${formatExactTime(inspected.ts)}\n${inspected.message}${inspected.metadata ? `\n\n${inspected.metadata}` : ""}`,
+              ),
+              "diag",
+            )
+          }
+        >
+          {copiedKey === "diag" ? (
+            <>
+              <Check className="size-3.5 text-[var(--color-success)]" aria-hidden="true" />
+              Copied
+            </>
+          ) : (
+            <>
+              <Copy className="size-3.5" aria-hidden="true" />
+              Copy details
+            </>
+          )}
+        </Button>
+
+        {inspected.repository_id != null &&
+          repoMap.has(inspected.repository_id) &&
+          onSelectRepo && (
+            <Button
+              variant="primary"
+              size="sm"
+              onClick={() => onSelectRepo(inspected.repository_id ?? 0)}
+            >
+              Open repo
+            </Button>
+          )}
+      </div>
+    </aside>
+  ) : null;
+
+  return (
+    <div
+      ref={setContainerEl}
+      className="flex h-full min-h-0 flex-col bg-[var(--color-workspace)] p-[var(--workspace-pad)]"
+    >
+      <div className="mb-3 flex shrink-0 flex-wrap items-center justify-between gap-2 px-0.5">
+        <div>
+          <h1 className="text-[24px] leading-8 font-semibold tracking-[-0.02em] text-[var(--color-text)]">
+            Activity
+          </h1>
+          <p className="text-[12px] text-[var(--color-secondary)]">
+            Execution history and diagnostics (showing up to the latest 300 recorded events).
+          </p>
+        </div>
+
+        <div className="flex items-center gap-2">
+          <fieldset className="inline-flex rounded-[9px] border border-[var(--color-border-subtle)] bg-[var(--color-surface)] p-0.5">
+            <legend className="sr-only">Activity view mode</legend>
+            <button
+              type="button"
+              aria-pressed={activeTab === "timeline"}
+              onClick={() => setActiveTab("timeline")}
+              className={cn(
+                "inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-[7px] px-3 text-[12px] font-medium",
+                activeTab === "timeline"
+                  ? "bg-[var(--color-control)] text-[var(--color-text)]"
+                  : "text-[var(--color-secondary)]",
+              )}
+            >
+              <ScrollText className="size-3.5" aria-hidden="true" />
+              Timeline
+            </button>
+            <button
+              type="button"
+              aria-pressed={activeTab === "logs"}
+              onClick={() => setActiveTab("logs")}
+              className={cn(
+                "inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-[7px] px-3 text-[12px] font-medium",
+                activeTab === "logs"
+                  ? "bg-[var(--color-control)] text-[var(--color-text)]"
+                  : "text-[var(--color-secondary)]",
+              )}
+            >
+              <Terminal className="size-3.5" aria-hidden="true" />
+              Logs
+            </button>
+          </fieldset>
+          <IconButton label="Refresh activity" size="icon-sm" onClick={load}>
+            <RefreshCw className="size-3.5" aria-hidden="true" />
+          </IconButton>
+        </div>
+      </div>
+
+      <div className="flex min-h-0 flex-1 gap-3 overflow-hidden">
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-[var(--radius-panel)] border border-[var(--color-border-subtle)] bg-[var(--color-panel)] shadow-[var(--shadow-panel)]">
+          {/* Filter Bar */}
+          <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--color-border-subtle)] bg-[var(--color-surface)] px-4 py-2.5">
+            <div className="flex flex-wrap items-center gap-1">
+              {activeTab === "timeline"
+                ? (
+                    [
+                      { id: "all", label: "All" },
+                      { id: "executed", label: "Executed" },
+                      { id: "scheduled", label: "Scheduled" },
+                      { id: "failed", label: "Failed" },
+                      { id: "skipped", label: "Skipped" },
+                      { id: "system", label: "System" },
+                    ] as const
+                  ).map((cat) => (
+                    <button
+                      key={cat.id}
+                      type="button"
+                      aria-pressed={categoryFilter === cat.id}
+                      onClick={() => setCategoryFilter(cat.id)}
+                      className={cn(
+                        "cursor-pointer rounded-[7px] px-2.5 py-1 text-[12px] font-medium",
+                        categoryFilter === cat.id
+                          ? "bg-[var(--color-control)] text-[var(--color-text)]"
+                          : "text-[var(--color-secondary)] hover:bg-[var(--color-hover)]",
+                      )}
+                    >
+                      {cat.label}
+                    </button>
+                  ))
+                : (["all", "info", "warning", "error"] as const).map((lvl) => (
+                    <button
+                      key={lvl}
+                      type="button"
+                      aria-pressed={logLevel === lvl}
+                      onClick={() => setLogLevel(lvl)}
+                      className={cn(
+                        "cursor-pointer rounded-[7px] px-2.5 py-1 text-[12px] font-medium capitalize",
+                        logLevel === lvl
+                          ? "bg-[var(--color-control)] text-[var(--color-text)]"
+                          : "text-[var(--color-secondary)] hover:bg-[var(--color-hover)]",
+                      )}
+                    >
+                      {lvl}
+                    </button>
+                  ))}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <select
+                aria-label="Filter by date range"
+                value={dateRange}
+                onChange={(e) => setDateRange(e.target.value as DateRangePreset)}
+                className="h-8 rounded-[7px] border border-[var(--color-border)] bg-[var(--color-panel)] px-2 text-[12px] text-[var(--color-text)] outline-none"
+              >
+                <option value="all">All loaded dates</option>
+                <option value="today">Today</option>
+                <option value="7d">Last 7 days</option>
+                <option value="30d">Last 30 days</option>
+                <option value="custom">Custom range…</option>
+              </select>
+              {dateRange === "custom" && (
+                <div className="flex items-center gap-1.5">
+                  <Input
+                    type="date"
+                    value={customFrom}
+                    onChange={(e) => setCustomFrom(e.target.value)}
+                    aria-label="Filter from date"
+                    className="h-8 w-[132px] px-2 text-[11px]"
+                  />
+                  <span className="text-[11px] text-[var(--color-tertiary)]">to</span>
+                  <Input
+                    type="date"
+                    value={customTo}
+                    onChange={(e) => setCustomTo(e.target.value)}
+                    aria-label="Filter to date"
+                    className="h-8 w-[132px] px-2 text-[11px]"
+                  />
+                </div>
+              )}
+              {repoList.length > 0 && (
+                <select
+                  aria-label="Filter by repository"
+                  value={repoFilter}
+                  onChange={(e) => setRepoFilter(e.target.value)}
+                  className="h-8 rounded-[7px] border border-[var(--color-border)] bg-[var(--color-panel)] px-2 text-[12px] text-[var(--color-text)] outline-none"
+                >
+                  <option value="all">All repositories</option>
+                  {repoList.map((r) => (
+                    <option key={r.id} value={String(r.id)}>
+                      {r.name}
+                    </option>
+                  ))}
+                </select>
+              )}
+              <div className="relative w-52">
+                <Search
+                  className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-[var(--color-tertiary)]"
+                  aria-hidden="true"
+                />
+                <Input
+                  data-search-input="true"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="Search message or hash…"
+                  aria-label="Search activity"
+                  className="h-8 pl-8 text-[12px]"
+                />
+              </div>
+            </div>
           </div>
 
-          {/* Timeline Stream */}
-          <div className="flex-1 overflow-y-auto p-4 pb-20">
-            {timelineEvents.length === 0 ? (
-              <EmptyState
-                icon={ScrollText}
-                title="No matching activity events"
-                hint="Key actions like creating draft commits, scheduling, and pushes will appear on this timeline."
-              />
-            ) : (
-              <div className="max-w-3xl mx-auto flex flex-col gap-6">
-                {["Today", "Yesterday", "Last 7 Days", "Older"].map((groupName) => {
-                  const groupItems = groupedTimeline.get(groupName);
-                  if (!groupItems || groupItems.length === 0) return null;
-
-                  return (
-                    <div key={groupName} className="animate-fadeIn">
-                      <div className="sticky top-0 z-10 mb-3 border-b border-[var(--color-border)] bg-[var(--color-bg)] pb-1 text-[11px] font-bold uppercase tracking-wider text-[var(--color-faint)]">
-                        {groupName}
-                      </div>
-                      <div className="flex flex-col gap-2.5">
-                        {groupItems.map((event) => {
-                          const cat = getEventCategory(event);
-                          const Icon = cat.icon;
-                          const repoName = event.repository_id
-                            ? repoMap.get(event.repository_id)
-                            : null;
-                          const timeStr = new Date(event.ts * 1000).toLocaleTimeString([], {
-                            hour: "2-digit",
-                            minute: "2-digit",
-                          });
-
-                          return (
-                            <div
-                              key={event.id}
-                              className="group flex items-start gap-3 rounded-[var(--radius-panel)] border border-[var(--color-border)] bg-[var(--color-surface)] p-3 shadow-sm hover:border-[var(--color-border-strong)] transition-all"
-                            >
-                              <div className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-[var(--color-surface-2)] border border-[var(--color-border)] text-[var(--color-text)]">
-                                <Icon className="h-4 w-4 text-[var(--color-accent)]" />
-                              </div>
-                              <div className="min-w-0 flex-1">
-                                <div className="flex items-center gap-2">
-                                  <span className="text-xs font-bold text-[var(--color-text)]">
-                                    {cat.title}
-                                  </span>
-                                  <Badge variant={cat.badgeVariant}>
-                                    {event.event_type || cat.title}
-                                  </Badge>
-                                  {repoName && (
-                                    <span className="text-[10px] text-[var(--color-muted)] font-semibold bg-[var(--color-surface-2)] border border-[var(--color-border)] px-1.5 py-0.5 rounded">
-                                      {repoName}
-                                    </span>
-                                  )}
-                                  <span className="ml-auto text-[10px] text-[var(--color-faint)]">
-                                    {timeStr}
-                                  </span>
-                                </div>
-                                <p className="mt-1 text-xs text-[var(--color-text)] font-sans leading-snug">
-                                  {event.commit_message || event.message}
-                                </p>
-                                {event.commit_message && event.message !== event.commit_message && (
-                                  <p className="mt-0.5 text-[11px] text-[var(--color-muted)] font-[family-name:var(--font-mono)] truncate">
-                                    {event.message}
-                                  </p>
-                                )}
-                                {event.commit_hash && (
-                                  <div className="mt-2 flex items-center gap-1.5 text-[10px]">
-                                    <span className="text-[var(--color-faint)]">Commit:</span>
-                                    <Mono className="text-[var(--color-accent)] font-semibold">
-                                      {event.commit_hash.slice(0, 7)}
-                                    </Mono>
-                                  </div>
-                                )}
-                              </div>
-                            </div>
-                          );
-                        })}
-                      </div>
+          {/* Content */}
+          <div className="min-h-0 flex-1 overflow-y-auto">
+            {loading && events.length === 0 ? (
+              <LoadingState label="Loading activity…" rows={6} />
+            ) : error ? (
+              <ErrorState title="Unable to load activity" message={error} onRetry={load} />
+            ) : activeTab === "timeline" ? (
+              timelineEvents.length === 0 ? (
+                <EmptyState
+                  icon={ScrollText}
+                  title={events.length === 0 ? "No activity yet" : "No matching events"}
+                  hint={
+                    events.length === 0
+                      ? "Scheduled commits, executions, and recovery events will appear here."
+                      : "Try adjusting your search or filter criteria."
+                  }
+                />
+              ) : (
+                [...grouped.entries()].map(([day, list]) => (
+                  <section key={day} aria-label={day}>
+                    <div className="sticky top-0 z-10 border-b border-[var(--color-border-subtle)] bg-[var(--color-workspace)] px-4 py-1.5 text-[11px] font-medium uppercase tracking-[0.06em] text-[var(--color-tertiary)]">
+                      {day}
                     </div>
-                  );
-                })}
+                    <ul className="divide-y divide-[var(--color-border-subtle)]">
+                      {list.map((ev) => {
+                        const meta = getEventMeta(ev);
+                        const Icon = meta.icon;
+                        const active = inspectedId === ev.id;
+                        const repoName = ev.repository_id
+                          ? (repoMap.get(ev.repository_id)?.name ?? `Repo #${ev.repository_id}`)
+                          : null;
+                        return (
+                          <li key={ev.id}>
+                            <button
+                              type="button"
+                              onClick={() => setInspectedId(ev.id)}
+                              className={cn(
+                                "flex w-full cursor-pointer items-start gap-3 px-4 py-2.5 text-left transition-colors",
+                                active
+                                  ? "bg-[var(--color-selected)]"
+                                  : "hover:bg-[var(--color-hover)]",
+                              )}
+                            >
+                              <Icon
+                                className={cn(
+                                  "mt-0.5 size-4 shrink-0",
+                                  meta.variant === "success"
+                                    ? "text-[var(--color-success)]"
+                                    : meta.variant === "error"
+                                      ? "text-[var(--color-error)]"
+                                      : meta.variant === "warning"
+                                        ? "text-[var(--color-warning)]"
+                                        : meta.variant === "info"
+                                          ? "text-[var(--color-info)]"
+                                          : "text-[var(--color-tertiary)]",
+                                )}
+                                aria-hidden="true"
+                              />
+                              <div className="min-w-0 flex-1">
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <span className="text-[13px] font-medium text-[var(--color-text)]">
+                                    {meta.title}
+                                  </span>
+                                  {repoName && (
+                                    <Badge variant="neutral" className="text-[10px]">
+                                      {repoName}
+                                    </Badge>
+                                  )}
+                                  {ev.commit_hash && (
+                                    <Mono className="text-[11px] text-[var(--color-tertiary)]">
+                                      {ev.commit_hash.slice(0, 8)}
+                                    </Mono>
+                                  )}
+                                </div>
+                                <p className="mt-0.5 line-clamp-1 text-[12px] text-[var(--color-secondary)]">
+                                  {ev.commit_message?.split("\n")[0] ||
+                                    sanitizeDiagnostic(ev.message)}
+                                </p>
+                              </div>
+                              <span className="shrink-0 font-[family-name:var(--font-mono)] text-[11px] text-[var(--color-tertiary)] tabular-nums">
+                                {formatShortTime(ev.ts, timeFormat)}
+                              </span>
+                            </button>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  </section>
+                ))
+              )
+            ) : logEvents.length === 0 ? (
+              <EmptyState icon={Terminal} title="No matching log entries" />
+            ) : (
+              <div className="divide-y divide-[var(--color-border-subtle)] font-[family-name:var(--font-mono)] text-[11px]">
+                {logEvents.map((ev) => (
+                  <button
+                    key={ev.id}
+                    type="button"
+                    onClick={() => setInspectedId(ev.id)}
+                    className={cn(
+                      "flex w-full cursor-pointer items-start gap-3 px-4 py-1.5 text-left hover:bg-[var(--color-hover)]",
+                      inspectedId === ev.id && "bg-[var(--color-selected)]",
+                    )}
+                  >
+                    <span className="shrink-0 text-[var(--color-tertiary)] tabular-nums">
+                      {formatExactTime(ev.ts)}
+                    </span>
+                    <span
+                      className={cn(
+                        "w-12 shrink-0 uppercase font-semibold",
+                        ev.level === "error"
+                          ? "text-[var(--color-error)]"
+                          : ev.level === "warning"
+                            ? "text-[var(--color-warning)]"
+                            : "text-[var(--color-info)]",
+                      )}
+                    >
+                      {ev.level}
+                    </span>
+                    <span className="min-w-0 flex-1 truncate text-[var(--color-text)]">
+                      [{ev.event_type}] {sanitizeDiagnostic(ev.message)}
+                    </span>
+                  </button>
+                ))}
               </div>
             )}
           </div>
         </div>
-      ) : (
-        /* Low-Level System Logs Tab */
-        <div className="flex flex-1 flex-col min-h-0 animate-fadeIn">
-          <div className="flex shrink-0 items-center justify-between border-b border-[var(--color-border)] px-4 py-2 bg-[var(--color-surface)]">
-            <div className="flex items-center gap-2 text-xs">
-              <span className="text-[var(--color-faint)] font-semibold">Level:</span>
-              {["all", "info", "warning", "error"].map((lvl) => (
-                <button
-                  key={lvl}
-                  onClick={() => setLogsLevelFilter(lvl)}
-                  className={`rounded px-2 py-0.5 text-[10px] font-semibold uppercase cursor-pointer ${
-                    logsLevelFilter === lvl
-                      ? "bg-[var(--color-surface-2)] text-[var(--color-text)] border border-[var(--color-border-strong)]"
-                      : "text-[var(--color-muted)] hover:text-[var(--color-text)]"
-                  }`}
-                >
-                  {lvl}
-                </button>
-              ))}
-            </div>
-            <Button variant="default" onClick={handleCopyLogs}>
-              {copiedLogs ? (
-                <Check className="h-3.5 w-3.5 text-[var(--color-ok)]" />
-              ) : (
-                <Copy className="h-3.5 w-3.5" />
-              )}
-              {copiedLogs ? "Copied!" : "Copy Logs"}
-            </Button>
-          </div>
 
-          <div className="flex-1 overflow-y-auto p-4 pb-20 font-[family-name:var(--font-mono)] text-[11px] bg-[var(--color-bg)]">
-            {rawLogs.length === 0 ? (
-              <div className="p-8 text-center text-xs text-[var(--color-faint)]">
-                No low-level logs recorded.
-              </div>
-            ) : (
-              <div className="flex flex-col gap-1">
-                {rawLogs.map((log) => {
-                  const time = new Date(log.ts * 1000).toISOString();
-                  const lvlColor =
-                    log.level === "error"
-                      ? "text-[var(--color-danger)]"
-                      : log.level === "warning"
-                        ? "text-[var(--color-warn)]"
-                        : "text-[var(--color-accent)]";
+        {inspected && isWide && inspectorPanel}
+      </div>
 
-                  return (
-                    <div
-                      key={log.id}
-                      className="flex items-start gap-2 hover:bg-[var(--color-surface)] p-1 rounded"
-                    >
-                      <span className="text-[var(--color-faint)] shrink-0">[{time}]</span>
-                      <span className={`font-bold shrink-0 uppercase w-12 ${lvlColor}`}>
-                        [{log.level}]
-                      </span>
-                      <span className="text-[var(--color-text)] break-all">
-                        {log.event_type}: {log.message}
-                      </span>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-          </div>
+      {inspected && !isWide && (
+        <div className="fixed inset-0 z-40 flex justify-end bg-black/45">
+          <button
+            type="button"
+            aria-label="Close inspector backdrop"
+            className="h-full flex-1 cursor-default border-0 bg-transparent"
+            onClick={() => setInspectedId(null)}
+          />
+          {inspectorPanel}
         </div>
       )}
     </div>

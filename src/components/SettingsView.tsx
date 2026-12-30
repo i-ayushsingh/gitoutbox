@@ -1,81 +1,234 @@
-import { useCallback, useEffect, useState } from "react";
+import { open } from "@tauri-apps/plugin-dialog";
 import {
-  Sliders,
-  GitBranch,
-  CalendarClock,
-  Zap,
   Bell,
-  RefreshCw,
-  SlidersHorizontal,
-  Info,
+  CalendarClock,
   Check,
-  X,
-  Loader2,
-  ExternalLink,
-  ShieldCheck,
-  Sparkles,
+  Copy,
   Database,
+  ExternalLink,
+  FolderGit2,
+  FolderOpen,
+  GitBranch,
+  Info,
+  Keyboard,
+  Loader2,
+  Palette,
   Pause,
   Play,
-  FolderOpen,
-  Download,
+  Plus,
+  RefreshCw,
   RotateCcw,
-  Trash2,
+  Search,
+  ShieldCheck,
+  SlidersHorizontal,
+  Sparkles,
+  Stethoscope,
   Terminal,
-  Palette,
+  Trash2,
+  X,
 } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   type DensityMode,
   type MotionPreference,
   type TextScale,
   type ThemeChoice,
+  type TimeFormat,
   useAppearance,
 } from "../design-system/themes/themeEngine";
 import {
-  api,
+  formatDateTime,
+  formatDeliveryModeLabel,
+  formatStatusLabel,
+  isAttentionStatus,
+  isPushPendingStatus,
+} from "../features/scheduling/scheduleUtils";
+import { KEYBOARD_SHORTCUTS } from "../features/shortcuts/shortcuts";
+import {
+  type ActivityEvent,
   type AppPreferences,
+  api,
   type GitCheck as GitCheckResult,
   type QueueItem,
-  type ActivityEvent,
+  type Repository,
+  type SnapshotStorageUsage,
 } from "../lib/ipc";
-import { Button, Mono } from "./ui";
+import { cn } from "../lib/utils";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+  Badge,
+  Button,
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+  IconButton,
+  Input,
+  KeyboardShortcut,
+  Mono,
+  SearchInput,
+  Switch,
+} from "./ui";
 
 export type SettingsTab =
   | "general"
   | "appearance"
+  | "repositories"
   | "git"
-  | "scheduler"
-  | "execution"
+  | "scheduling"
   | "notifications"
-  | "updates"
-  | "advanced"
+  | "safety"
+  | "shortcuts"
+  | "storage"
+  | "diagnostics"
   | "about";
 
-const TABS: { id: SettingsTab; label: string; icon: typeof Sliders }[] = [
-  { id: "general", label: "General", icon: Sliders },
-  { id: "appearance", label: "Appearance", icon: Palette },
-  { id: "git", label: "Git", icon: GitBranch },
-  { id: "scheduler", label: "Scheduler", icon: CalendarClock },
-  { id: "execution", label: "Execution", icon: Zap },
-  { id: "notifications", label: "Notifications", icon: Bell },
-  { id: "updates", label: "Updates", icon: RefreshCw },
-  { id: "advanced", label: "Advanced", icon: SlidersHorizontal },
-  { id: "about", label: "About", icon: Info },
+interface TabDef {
+  id: SettingsTab;
+  label: string;
+  icon: typeof SlidersHorizontal;
+  keywords: string;
+}
+
+const TABS: TabDef[] = [
+  {
+    id: "general",
+    label: "General",
+    icon: SlidersHorizontal,
+    keywords: "startup windows tray launch minimized onboarding guide",
+  },
+  {
+    id: "appearance",
+    label: "Appearance",
+    icon: Palette,
+    keywords:
+      "theme graphite oled light system density compact comfortable motion animation text scale font time format 12h 24h reset defaults",
+  },
+  {
+    id: "repositories",
+    label: "Repositories",
+    icon: FolderGit2,
+    keywords: "repo folder add remove explorer refresh path",
+  },
+  {
+    id: "git",
+    label: "Git",
+    icon: GitBranch,
+    keywords: "cli version path user name email branch environment check rescan",
+  },
+  {
+    id: "scheduling",
+    label: "Scheduling",
+    icon: CalendarClock,
+    keywords:
+      "delivery mode commit only push at end missed policy skip ask redistribute retry scheduler pause resume",
+  },
+  {
+    id: "notifications",
+    label: "Notifications",
+    icon: Bell,
+    keywords: "toast desktop alerts commit push failure missed update",
+  },
+  {
+    id: "safety",
+    label: "Safety",
+    icon: ShieldCheck,
+    keywords:
+      "invariants staging literal pathspecs fingerprints hooks telemetry privacy credentials",
+  },
+  {
+    id: "shortcuts",
+    label: "Keyboard shortcuts",
+    icon: Keyboard,
+    keywords: "hotkeys keybindings ctrl k f b 1 2 3 escape",
+  },
+  {
+    id: "storage",
+    label: "Data & storage",
+    icon: Database,
+    keywords: "sqlite appdata database directory folder cache reset",
+  },
+  {
+    id: "diagnostics",
+    label: "Diagnostics",
+    icon: Stethoscope,
+    keywords: "logs export copy summary redacted troubleshooting version",
+  },
+  {
+    id: "about",
+    label: "About",
+    icon: Info,
+    keywords: "version 0.2.2 mit license github issues changelog smartscreen updates",
+  },
 ];
 
-const THEME_OPTIONS: { value: ThemeChoice; label: string; desc: string }[] = [
+const THEME_OPTIONS: {
+  value: ThemeChoice;
+  label: string;
+  desc: string;
+  preview: { bg: string; rail: string; panel: string; accent: string; line: string };
+}[] = [
   {
     value: "graphite",
-    label: "Graphite Dark",
-    desc: "Balanced low-glare dark workspace (default)",
+    label: "Graphite",
+    desc: "Low-glare dark workspace (default)",
+    preview: {
+      bg: "#0B0C0E",
+      rail: "#121316",
+      panel: "#191A1E",
+      accent: "#637BFF",
+      line: "#2E3037",
+    },
   },
-  { value: "oled", label: "OLED Black", desc: "True black canvas for OLED displays" },
-  { value: "light", label: "Light", desc: "Crisp daylight workspace" },
-  { value: "system", label: "System", desc: "Matches Windows light or dark mode" },
+  {
+    value: "oled",
+    label: "OLED",
+    desc: "True black canvas for OLED displays",
+    preview: {
+      bg: "#000000",
+      rail: "#060607",
+      panel: "#0E0F11",
+      accent: "#7187FF",
+      line: "#23252A",
+    },
+  },
+  {
+    value: "light",
+    label: "Light",
+    desc: "Crisp daylight workspace",
+    preview: {
+      bg: "#F3F4F6",
+      rail: "#FFFFFF",
+      panel: "#FFFFFF",
+      accent: "#4B61E5",
+      line: "#E2E4E9",
+    },
+  },
+  {
+    value: "system",
+    label: "System",
+    desc: "Follows Windows light or dark mode",
+    preview: {
+      bg: "#16181D",
+      rail: "#F3F4F6",
+      panel: "#21232A",
+      accent: "#637BFF",
+      line: "#3A3D47",
+    },
+  },
 ];
 
 const DENSITY_OPTIONS: { value: DensityMode; label: string; desc: string }[] = [
-  { value: "comfortable", label: "Comfortable", desc: "Standard spacing and row heights" },
+  { value: "comfortable", label: "Comfortable", desc: "Balanced row height and breathing room" },
   { value: "compact", label: "Compact", desc: "Higher density for large queues" },
 ];
 
@@ -93,98 +246,287 @@ const TEXT_SCALE_OPTIONS: { value: TextScale; label: string }[] = [
   { value: "125", label: "125%" },
 ];
 
+const TIME_FORMAT_OPTIONS: { value: TimeFormat; label: string }[] = [
+  { value: "system", label: "System" },
+  { value: "12h", label: "12-hour" },
+  { value: "24h", label: "24-hour" },
+];
+
 const EXECUTION_MODES = [
-  { value: "commit_only", label: "Commit only", desc: "Local commits only, no push" },
-  { value: "commit_and_push", label: "Commit & push", desc: "Commit and push immediately" },
-  { value: "push_at_end", label: "Push at end", desc: "Push once after all finish" },
+  {
+    value: "commit_only",
+    label: "Commit only",
+    desc: "Creates local commits only. Nothing is pushed to any remote.",
+  },
+  {
+    value: "commit_and_push",
+    label: "Commit & push",
+    desc: "Pushes each commit immediately after it succeeds. Push failures pause in Push pending.",
+  },
+  {
+    value: "push_at_end",
+    label: "Push at end",
+    desc: "Commits all due items locally, then pushes once. May include other outgoing branch commits.",
+  },
 ] as const;
 
 const MISSED_POLICIES = [
-  { value: "run_immediately", label: "Run immediately", desc: "Execute on startup" },
-  { value: "skip", label: "Skip missed", desc: "Mark as skipped" },
-  { value: "ask", label: "Ask me", desc: "Pause for review" },
-  { value: "redistribute", label: "Redistribute", desc: "Shift gaps forward" },
+  {
+    value: "run_immediately",
+    label: "Run immediately",
+    desc: "Execute overdue scheduled items as soon as GitOutbox starts.",
+  },
+  {
+    value: "skip",
+    label: "Skip missed",
+    desc: "Mark missed items as skipped without executing them.",
+  },
+  {
+    value: "ask",
+    label: "Ask me",
+    desc: "Pause missed items so you can review and decide before anything runs.",
+  },
+  {
+    value: "redistribute",
+    label: "Redistribute",
+    desc: "Shift missed deliveries forward while keeping relative spacing.",
+  },
 ] as const;
 
+const SAFETY_INVARIANTS = [
+  {
+    title: "Exact file staging only",
+    desc: "Scheduled execution stages only explicitly assigned paths with --literal-pathspecs. It never runs git add . or git add -A.",
+  },
+  {
+    title: "Pre-stage and post-stage verification",
+    desc: "Staged paths (--no-renames) must match assigned paths exactly. Unrelated pre-staged changes cause an immediate pause.",
+  },
+  {
+    title: "File fingerprint protection",
+    desc: "Content fingerprints are checked before execution and after staging. Any unexpected disk edit pauses without committing.",
+  },
+  {
+    title: "Branch and repo-state guards",
+    desc: "Current symbolic-ref must match the target branch. Merges, rebases, cherry-picks, bisects, and index.lock pause execution.",
+  },
+  {
+    title: "No destructive automation",
+    desc: "GitOutbox never force-pushes, auto-checkouts, resets, stashes user work, or bypasses Git hooks by default.",
+  },
+  {
+    title: "Local-first privacy",
+    desc: "No telemetry, no accounts, and no credential collection. URLs, tokens, and auth headers are redacted before persistence or copy.",
+  },
+];
+
+function sanitizeDiagnostic(raw: string): string {
+  return raw
+    .replace(/(https?:\/\/)[^@\s/]+@/gi, "$1[REDACTED]@")
+    .replace(/(authorization:\s*(?:bearer|basic)\s+)\S+/gi, "$1[REDACTED]")
+    .replace(/([?&](?:token|access_token|key|password|secret)=)[^&\s]+/gi, "$1[REDACTED]");
+}
+
+function safeReadBool(key: string, fallback: boolean): boolean {
+  try {
+    const val = localStorage.getItem(key);
+    if (val === "1") return true;
+    if (val === "0") return false;
+  } catch {}
+  return fallback;
+}
+
+function safeWrite(key: string, value: string): void {
+  try {
+    localStorage.setItem(key, value);
+  } catch {}
+}
+
 export function SettingsView({
+  initialTab = "general",
+  repositories: propRepositories,
+  onSelectRepo,
+  onRepositoriesChanged,
   onReplayOnboarding,
+  onNotify,
 }: {
-  templates?: unknown[];
-  onRefresh?: () => void;
-  onCreate?: unknown;
-  onUpdate?: unknown;
-  onDuplicate?: unknown;
-  onDelete?: unknown;
+  initialTab?: SettingsTab;
+  repositories?: Repository[];
+  onSelectRepo?: (repoId: number) => void;
+  onRepositoriesChanged?: () => void;
   onReplayOnboarding?: () => void;
+  onNotify?: (message: string) => void;
 }) {
-  const { theme, density, motion, textScale, setTheme, setDensity, setMotion, setTextScale } =
-    useAppearance();
-  const [activeTab, setActiveTab] = useState<SettingsTab>("general");
+  const {
+    theme,
+    density,
+    motion,
+    textScale,
+    timeFormat,
+    setTheme,
+    setDensity,
+    setMotion,
+    setTextScale,
+    setTimeFormat,
+    resetAppearanceDefaults,
+  } = useAppearance();
+
+  const [activeTab, setActiveTab] = useState<SettingsTab>(initialTab);
+  const [navQuery, setNavQuery] = useState("");
+  const [repoQuery, setRepoQuery] = useState("");
+  const [shortcutQuery, setShortcutQuery] = useState("");
+
+  // Sync tab if parent requests jumping straight to a category (e.g. from ScheduleComposer)
+  const [prevInitialTab, setPrevInitialTab] = useState<SettingsTab>(initialTab);
+  if (initialTab !== prevInitialTab) {
+    setPrevInitialTab(initialTab);
+    setActiveTab(initialTab);
+  }
+
+  // Inline feedback banner
+  const [statusNotice, setStatusNotice] = useState<{
+    kind: "info" | "error";
+    text: string;
+  } | null>(null);
+  const noticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const showNotice = useCallback(
+    (text: string, kind: "info" | "error" = "info") => {
+      setStatusNotice({ kind, text });
+      if (kind === "info" && onNotify) onNotify(text);
+      if (noticeTimerRef.current) clearTimeout(noticeTimerRef.current);
+      if (kind === "info") {
+        noticeTimerRef.current = setTimeout(() => setStatusNotice(null), 4000);
+      }
+    },
+    [onNotify],
+  );
+  useEffect(
+    () => () => {
+      if (noticeTimerRef.current) clearTimeout(noticeTimerRef.current);
+    },
+    [],
+  );
+
+  // Repositories
+  const [loadedRepos, setLoadedRepos] = useState<Repository[]>(propRepositories ?? []);
+  const repos = propRepositories ?? loadedRepos;
+  const [repoToRemove, setRepoToRemove] = useState<{
+    id: number;
+    name: string;
+    draftCount: number;
+    scheduledCount: number;
+  } | null>(null);
+
+  const refreshRepos = useCallback(() => {
+    api
+      .listRepositories()
+      .then((list) => {
+        setLoadedRepos(list);
+        onRepositoriesChanged?.();
+      })
+      .catch(() => {});
+  }, [onRepositoriesChanged]);
+
+  // Scheduler & Execution settings
   const [executionMode, setExecutionMode] = useState("commit_only");
   const [modeLoading, setModeLoading] = useState(true);
   const [missedPolicy, setMissedPolicy] = useState("run_immediately");
   const [policyLoading, setPolicyLoading] = useState(true);
-
-  // Git check state
-  const [gitCheck, setGitCheck] = useState<GitCheckResult | null>(null);
-  const [gitCheckAttempted, setGitCheckAttempted] = useState(false);
-  const [checkingGit, setCheckingGit] = useState(false);
-  const [lastScanTime, setLastScanTime] = useState<string>("Just now");
-  const [repoCount, setRepoCount] = useState<number>(0);
-
-  // Scheduler & Queue metrics state
   const [schedulerPaused, setSchedulerPaused] = useState(false);
   const [scheduledItems, setScheduledItems] = useState<QueueItem[]>([]);
   const [recentEvents, setRecentEvents] = useState<ActivityEvent[]>([]);
 
-  // Updates state
-  const [autoUpdateCheck, setAutoUpdateCheck] = useState(
-    () => localStorage.getItem("gitoutbox.auto_update_check") !== "0",
+  // Git environment
+  const [gitCheck, setGitCheck] = useState<GitCheckResult | null>(null);
+  const [gitCheckAttempted, setGitCheckAttempted] = useState(false);
+  const [checkingGit, setCheckingGit] = useState(false);
+  const [lastScanTime, setLastScanTime] = useState<string>("Not scanned yet");
+
+  // Preferences
+  const [autostart, setAutostart] = useState(() => safeReadBool("gitoutbox.autostart", false));
+  const [startMinimized, setStartMinimized] = useState(() =>
+    safeReadBool("gitoutbox.start_minimized", false),
   );
-  const [lastChecked, setLastChecked] = useState<string | null>(() =>
-    localStorage.getItem("gitoutbox.last_checked_update"),
+  const [closeToTray, setCloseToTray] = useState(() =>
+    safeReadBool("gitoutbox.close_to_tray", true),
   );
+  const [minimizeToTray, setMinimizeToTray] = useState(() =>
+    safeReadBool("gitoutbox.minimize_to_tray", false),
+  );
+  const [notifyCommitSuccess, setNotifyCommitSuccess] = useState(() =>
+    safeReadBool("gitoutbox.notify_commit", true),
+  );
+  const [notifyPushSuccess, setNotifyPushSuccess] = useState(() =>
+    safeReadBool("gitoutbox.notify_push", true),
+  );
+  const [notifyFailure, setNotifyFailure] = useState(() =>
+    safeReadBool("gitoutbox.notify_failure", true),
+  );
+  const [notifyMissed, setNotifyMissed] = useState(() =>
+    safeReadBool("gitoutbox.notify_missed", true),
+  );
+  const [notifyUpdate, setNotifyUpdate] = useState(() =>
+    safeReadBool("gitoutbox.notify_update", true),
+  );
+
+  // Manual update check
+  const [lastChecked, setLastChecked] = useState<string | null>(() => {
+    try {
+      return localStorage.getItem("gitoutbox.last_checked_update");
+    } catch {
+      return null;
+    }
+  });
   const [checkingUpdate, setCheckingUpdate] = useState(false);
-  const [updateStatus, setUpdateStatus] = useState<"up_to_date" | "update_available" | "error">(
-    "up_to_date",
+  const [updateStatus, setUpdateStatus] = useState<"idle" | "up_to_date" | "available" | "error">(
+    "idle",
   );
   const [latestVersion, setLatestVersion] = useState<{ tag: string; url: string } | null>(null);
   const [updateError, setUpdateError] = useState<string | null>(null);
 
-  // General settings state
-  const [autostart, setAutostart] = useState(
-    () => localStorage.getItem("gitoutbox.autostart") === "1",
-  );
-  const [startMinimized, setStartMinimized] = useState(
-    () => localStorage.getItem("gitoutbox.start_minimized") === "1",
-  );
-  const [closeToTray, setCloseToTray] = useState(
-    () => localStorage.getItem("gitoutbox.close_to_tray") !== "0",
-  );
-  const [minimizeToTray, setMinimizeToTray] = useState(
-    () => localStorage.getItem("gitoutbox.minimize_to_tray") === "1",
-  );
-
-  // Notifications toggles state
-  const [notifyCommitSuccess, setNotifyCommitSuccess] = useState(
-    () => localStorage.getItem("gitoutbox.notify_commit") !== "0",
-  );
-  const [notifyPushSuccess, setNotifyPushSuccess] = useState(
-    () => localStorage.getItem("gitoutbox.notify_push") !== "0",
-  );
-  const [notifyFailure, setNotifyFailure] = useState(
-    () => localStorage.getItem("gitoutbox.notify_failure") !== "0",
-  );
-  const [notifyMissed, setNotifyMissed] = useState(
-    () => localStorage.getItem("gitoutbox.notify_missed") !== "0",
-  );
-  const [notifyUpdate, setNotifyUpdate] = useState(
-    () => localStorage.getItem("gitoutbox.notify_update") !== "0",
-  );
-
-  // Advanced Export Logs Modal
+  // Diagnostics modal & snapshot storage usage
   const [logsModalOpen, setLogsModalOpen] = useState(false);
-  const [exportedLogs, setExportedLogs] = useState<string>("");
+  const [diagStatus, setDiagStatus] = useState<string | null>(null);
+  const [exportedLogs, setExportedLogs] = useState("");
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [snapshotUsage, setSnapshotUsage] = useState<SnapshotStorageUsage | null>(null);
+  const [snapshotGcBusy, setSnapshotGcBusy] = useState(false);
+
+  const refreshSnapshotUsage = useCallback(() => {
+    api
+      .getSnapshotStorageUsage()
+      .then(setSnapshotUsage)
+      .catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    if (activeTab === "storage") refreshSnapshotUsage();
+  }, [activeTab, refreshSnapshotUsage]);
+
+  const handleCleanSnapshots = async () => {
+    setSnapshotGcBusy(true);
+    try {
+      const res = await api.gcSnapshots();
+      setSnapshotUsage(res.storage);
+      showNotice(
+        `Cleaned ${res.deleted_blobs} unused blob${res.deleted_blobs === 1 ? "" : "s"} (${(res.freed_bytes / (1024 * 1024)).toFixed(2)} MB freed).`,
+      );
+    } catch (e) {
+      showNotice(`Snapshot cleanup failed: ${String(e)}`, "error");
+    } finally {
+      setSnapshotGcBusy(false);
+    }
+  };
+
+  const copyText = useCallback(
+    (value: string, id: string, label = "Copied to clipboard") => {
+      navigator.clipboard?.writeText(value).catch(() => {});
+      setCopiedId(id);
+      showNotice(label);
+      setTimeout(() => setCopiedId((prev) => (prev === id ? null : prev)), 1500);
+    },
+    [showNotice],
+  );
 
   useEffect(() => {
     api
@@ -205,30 +547,24 @@ export function SettingsView({
 
     api
       .getSchedulerPaused()
-      .then((paused) => {
-        setSchedulerPaused(paused);
-      })
+      .then(setSchedulerPaused)
       .catch(() => {});
 
-    api
-      .listRepositories()
-      .then((repos) => {
-        setRepoCount(repos.length);
-      })
-      .catch(() => {});
+    if (!propRepositories) {
+      api
+        .listRepositories()
+        .then(setLoadedRepos)
+        .catch(() => {});
+    }
 
     api
       .listAllScheduledItems()
-      .then((items) => {
-        setScheduledItems(items);
-      })
+      .then(setScheduledItems)
       .catch(() => {});
 
     api
-      .listActivityEvents(10)
-      .then((events) => {
-        setRecentEvents(events);
-      })
+      .listActivityEvents(20)
+      .then(setRecentEvents)
       .catch(() => {});
 
     api
@@ -245,62 +581,39 @@ export function SettingsView({
         setNotifyUpdate(prefs.notify_update);
       })
       .catch(() => {});
-  }, []);
+  }, [propRepositories]);
 
   const loadGitCheck = useCallback(() => {
     setCheckingGit(true);
     setGitCheckAttempted(true);
-    const nowStr = new Date().toLocaleTimeString([], {
-      hour: "2-digit",
-      minute: "2-digit",
-      second: "2-digit",
-    });
-    setLastScanTime(nowStr);
+    setLastScanTime(formatDateTime(Math.floor(Date.now() / 1000), timeFormat));
     api
       .gitCheck()
       .then(setGitCheck)
       .catch(() => setGitCheck(null))
       .finally(() => setCheckingGit(false));
-    api
-      .listRepositories()
-      .then((r) => setRepoCount(r.length))
-      .catch(() => {});
-  }, []);
+  }, [timeFormat]);
 
   useEffect(() => {
-    if (activeTab === "git" && !gitCheck && !checkingGit && !gitCheckAttempted) {
+    if (
+      (activeTab === "git" || activeTab === "diagnostics") &&
+      !gitCheck &&
+      !checkingGit &&
+      !gitCheckAttempted
+    ) {
       loadGitCheck();
     }
   }, [activeTab, gitCheck, checkingGit, gitCheckAttempted, loadGitCheck]);
-
-  useEffect(() => {
-    if (activeTab !== "scheduler") return;
-    const refreshSchedulerMetrics = () => {
-      api
-        .getSchedulerPaused()
-        .then(setSchedulerPaused)
-        .catch(() => {});
-      api
-        .listAllScheduledItems()
-        .then(setScheduledItems)
-        .catch(() => {});
-      api
-        .listActivityEvents(10)
-        .then(setRecentEvents)
-        .catch(() => {});
-    };
-    refreshSchedulerMetrics();
-    const id = setInterval(refreshSchedulerMetrics, 3000);
-    return () => clearInterval(id);
-  }, [activeTab]);
 
   const handleModeChange = async (mode: string) => {
     const prev = executionMode;
     setExecutionMode(mode);
     try {
       await api.setExecutionMode(mode);
-    } catch {
+      showNotice(`Delivery mode set to ${formatDeliveryModeLabel(mode)}`);
+    } catch (e) {
       setExecutionMode(prev);
+      showNotice(`Could not update delivery mode: ${String(e)}`, "error");
     }
   };
 
@@ -309,8 +622,10 @@ export function SettingsView({
     setMissedPolicy(policy);
     try {
       await api.setMissedSchedulePolicy(policy);
-    } catch {
+      showNotice("Missed schedule policy updated");
+    } catch (e) {
       setMissedPolicy(prev);
+      showNotice(`Could not update missed policy: ${String(e)}`, "error");
     }
   };
 
@@ -318,81 +633,13 @@ export function SettingsView({
     const next = !schedulerPaused;
     setSchedulerPaused(next);
     try {
-      await api.setSchedulerPaused(next);
-    } catch {
+      const confirmed = await api.setSchedulerPaused(next);
+      setSchedulerPaused(confirmed);
+      showNotice(confirmed ? "Scheduler paused" : "Scheduler resumed");
+    } catch (e) {
       setSchedulerPaused(!next);
+      showNotice(String(e), "error");
     }
-  };
-
-  const handleCheckUpdate = async () => {
-    setCheckingUpdate(true);
-    setUpdateError(null);
-    try {
-      const res = await fetch(
-        "https://api.github.com/repos/i-ayushsingh/gitoutbox/releases/latest",
-        {
-          headers: { Accept: "application/vnd.github+json" },
-        },
-      );
-      if (!res.ok) {
-        throw new Error(`HTTP ${res.status}`);
-      }
-      const data: { tag_name?: string; html_url?: string } = await res.json();
-      const tag = data.tag_name?.trim() ?? "";
-      const url = data.html_url || "https://github.com/i-ayushsingh/gitoutbox/releases/latest";
-      const nowStr = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-      const checkedLabel = `Today at ${nowStr}`;
-      setLastChecked(checkedLabel);
-      localStorage.setItem("gitoutbox.last_checked_update", checkedLabel);
-
-      if (tag && tag !== "v0.2.2") {
-        setUpdateStatus("update_available");
-        setLatestVersion({ tag, url });
-      } else {
-        setUpdateStatus("up_to_date");
-        setLatestVersion(null);
-      }
-    } catch (err) {
-      setUpdateStatus("error");
-      setLatestVersion(null);
-      setUpdateError(err instanceof Error ? err.message : "Network error");
-    } finally {
-      setCheckingUpdate(false);
-    }
-  };
-
-  const handleOpenAppData = async () => {
-    try {
-      await api.openAppDataDir();
-    } catch (e) {
-      alert(String(e));
-    }
-  };
-
-  const handleExportLogs = async () => {
-    try {
-      const events = await api.listActivityEvents(100);
-      const text = events
-        .map(
-          (e) =>
-            `[${new Date(e.ts * 1000).toISOString()}] [${e.level.toUpperCase()}] ${e.event_type}: ${e.message}`,
-        )
-        .join("\n");
-      setExportedLogs(text || "No activity events recorded.");
-      setLogsModalOpen(true);
-    } catch (e) {
-      alert(String(e));
-    }
-  };
-
-  const handleClearCache = () => {
-    localStorage.removeItem("gitoutbox.last_view");
-    loadGitCheck();
-    alert("Cache cleared and metrics refreshed.");
-  };
-
-  const saveSetting = (key: string, val: string) => {
-    localStorage.setItem(key, val);
   };
 
   const updateAppPreference = <K extends keyof AppPreferences>(key: K, value: boolean) => {
@@ -412,810 +659,1389 @@ export function SettingsView({
     switch (key) {
       case "autostart":
         setAutostart(value);
-        saveSetting("gitoutbox.autostart", value ? "1" : "0");
+        safeWrite("gitoutbox.autostart", value ? "1" : "0");
         break;
       case "start_minimized":
         setStartMinimized(value);
-        saveSetting("gitoutbox.start_minimized", value ? "1" : "0");
+        safeWrite("gitoutbox.start_minimized", value ? "1" : "0");
         break;
       case "close_to_tray":
         setCloseToTray(value);
-        saveSetting("gitoutbox.close_to_tray", value ? "1" : "0");
+        safeWrite("gitoutbox.close_to_tray", value ? "1" : "0");
         break;
       case "minimize_to_tray":
         setMinimizeToTray(value);
-        saveSetting("gitoutbox.minimize_to_tray", value ? "1" : "0");
+        safeWrite("gitoutbox.minimize_to_tray", value ? "1" : "0");
         break;
       case "notify_commit":
         setNotifyCommitSuccess(value);
-        saveSetting("gitoutbox.notify_commit", value ? "1" : "0");
+        safeWrite("gitoutbox.notify_commit", value ? "1" : "0");
         break;
       case "notify_push":
         setNotifyPushSuccess(value);
-        saveSetting("gitoutbox.notify_push", value ? "1" : "0");
+        safeWrite("gitoutbox.notify_push", value ? "1" : "0");
         break;
       case "notify_failure":
         setNotifyFailure(value);
-        saveSetting("gitoutbox.notify_failure", value ? "1" : "0");
+        safeWrite("gitoutbox.notify_failure", value ? "1" : "0");
         break;
       case "notify_missed":
         setNotifyMissed(value);
-        saveSetting("gitoutbox.notify_missed", value ? "1" : "0");
+        safeWrite("gitoutbox.notify_missed", value ? "1" : "0");
         break;
       case "notify_update":
         setNotifyUpdate(value);
-        saveSetting("gitoutbox.notify_update", value ? "1" : "0");
+        safeWrite("gitoutbox.notify_update", value ? "1" : "0");
         break;
     }
 
-    api.setAppPreferences(nextPrefs).catch(() => {});
+    api.setAppPreferences(nextPrefs).catch((e) => {
+      showNotice(`Failed to save preference: ${String(e)}`, "error");
+    });
   };
 
-  // Next scheduled item calculation
-  const upcomingItem = scheduledItems
-    .filter((i) => i.status === "Scheduled" && i.scheduled_time)
-    .sort((a, b) => (a.scheduled_time || 0) - (b.scheduled_time || 0))[0];
+  const handleAddRepo = async () => {
+    try {
+      const picked = await open({
+        directory: true,
+        multiple: false,
+        title: "Add local repository",
+      });
+      if (typeof picked !== "string") return;
+      const result = await api.addRepository(picked);
+      refreshRepos();
+      showNotice(
+        result.already_exists
+          ? `"${result.repository.name}" is already tracked.`
+          : `Added "${result.repository.name}".`,
+      );
+    } catch (e) {
+      showNotice(String(e), "error");
+    }
+  };
 
-  const nextScheduledTimeStr = upcomingItem?.scheduled_time
-    ? new Date(upcomingItem.scheduled_time * 1000).toLocaleString([], {
-        dateStyle: "short",
-        timeStyle: "short",
-      })
-    : "None queued";
+  const handleOpenInExplorer = async (path: string) => {
+    try {
+      await api.openInExplorer(path);
+    } catch (e) {
+      showNotice(String(e), "error");
+    }
+  };
 
-  const executingItem = scheduledItems.find((i) =>
-    ["Validating", "Staging", "Committing", "Pushing"].includes(i.status),
+  const handleRemoveRepoInit = async (repo: Repository) => {
+    try {
+      const [draftCount, scheduledCount] = await Promise.all([
+        api.countDraftItems(repo.id),
+        api.countScheduledItems(repo.id),
+      ]);
+      setRepoToRemove({ id: repo.id, name: repo.name, draftCount, scheduledCount });
+    } catch {
+      setRepoToRemove({ id: repo.id, name: repo.name, draftCount: 0, scheduledCount: 0 });
+    }
+  };
+
+  const handleRemoveRepoConfirm = async () => {
+    if (!repoToRemove) return;
+    try {
+      await api.removeRepository(repoToRemove.id);
+      refreshRepos();
+      showNotice(`Removed "${repoToRemove.name}" from GitOutbox`);
+    } catch (e) {
+      showNotice(String(e), "error");
+    } finally {
+      setRepoToRemove(null);
+    }
+  };
+
+  const handleOpenAppData = async () => {
+    try {
+      await api.openAppDataDir();
+    } catch (e) {
+      showNotice(String(e), "error");
+    }
+  };
+
+  const handleExportLogs = async () => {
+    try {
+      const events = await api.listActivityEvents(100);
+      const text = events
+        .map(
+          (e) =>
+            `[${new Date(e.ts * 1000).toISOString()}] [${e.level.toUpperCase()}] ${e.event_type}: ${sanitizeDiagnostic(e.message)}`,
+        )
+        .join("\n");
+      setExportedLogs(text || "No activity events recorded.");
+      setLogsModalOpen(true);
+    } catch (e) {
+      showNotice(String(e), "error");
+    }
+  };
+
+  const handleClearCache = () => {
+    try {
+      localStorage.removeItem("gitoutbox.last_view");
+      localStorage.removeItem("gitoutbox.outbox_view");
+    } catch {}
+    loadGitCheck();
+    showNotice("Transient UI view cache cleared. Repositories and drafts were not changed.");
+  };
+
+  const handleCheckUpdate = async () => {
+    setCheckingUpdate(true);
+    setUpdateError(null);
+    try {
+      const res = await fetch(
+        "https://api.github.com/repos/i-ayushsingh/gitoutbox/releases/latest",
+        { headers: { Accept: "application/vnd.github+json" } },
+      );
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data: { tag_name?: string; html_url?: string } = await res.json();
+      const tag = data.tag_name?.trim() ?? "";
+      const url = data.html_url || "https://github.com/i-ayushsingh/gitoutbox/releases/latest";
+      const label = formatDateTime(Math.floor(Date.now() / 1000), timeFormat);
+      setLastChecked(label);
+      safeWrite("gitoutbox.last_checked_update", label);
+      if (tag && tag !== "v0.2.2") {
+        setUpdateStatus("available");
+        setLatestVersion({ tag, url });
+      } else {
+        setUpdateStatus("up_to_date");
+        setLatestVersion(null);
+      }
+    } catch (err) {
+      setUpdateStatus("error");
+      setLatestVersion(null);
+      setUpdateError(err instanceof Error ? err.message : "Network unavailable");
+    } finally {
+      setCheckingUpdate(false);
+    }
+  };
+
+  const filteredTabs = useMemo(() => {
+    const q = navQuery.trim().toLowerCase();
+    if (!q) return TABS;
+    return TABS.filter(
+      (t) => t.label.toLowerCase().includes(q) || t.keywords.toLowerCase().includes(q),
+    );
+  }, [navQuery]);
+
+  const filteredRepos = useMemo(() => {
+    const q = repoQuery.trim().toLowerCase();
+    if (!q) return repos;
+    return repos.filter(
+      (r) => r.name.toLowerCase().includes(q) || r.path.toLowerCase().includes(q),
+    );
+  }, [repos, repoQuery]);
+
+  const filteredShortcuts = useMemo(() => {
+    const q = shortcutQuery.trim().toLowerCase();
+    if (!q) return KEYBOARD_SHORTCUTS;
+    return KEYBOARD_SHORTCUTS.filter(
+      (s) =>
+        s.label.toLowerCase().includes(q) ||
+        s.keys.toLowerCase().includes(q) ||
+        s.group.toLowerCase().includes(q),
+    );
+  }, [shortcutQuery]);
+
+  const pendingCount = useMemo(
+    () => scheduledItems.filter((i) => i.status === "Scheduled").length,
+    [scheduledItems],
   );
-  const lastEvent = recentEvents[0];
-  const lastExecStr = lastEvent
-    ? `${lastEvent.message} (${new Date(lastEvent.ts * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })})`
-    : "None yet";
+  const pushPendingCount = useMemo(
+    () => scheduledItems.filter((i) => isPushPendingStatus(i.status)).length,
+    [scheduledItems],
+  );
+  const attentionCount = useMemo(
+    () => scheduledItems.filter((i) => isAttentionStatus(i.status)).length,
+    [scheduledItems],
+  );
+  const nextItem = useMemo(
+    () =>
+      scheduledItems
+        .filter((i) => i.status === "Scheduled" && i.scheduled_time != null)
+        .sort((a, b) => (a.scheduled_time ?? 0) - (b.scheduled_time ?? 0))[0] ?? null,
+    [scheduledItems],
+  );
+
+  const diagnosticSummary = useMemo(() => {
+    const lines = [
+      "GitOutbox Diagnostics Summary (sanitized)",
+      `App version: 0.2.2`,
+      `Platform: ${typeof navigator !== "undefined" ? navigator.platform : "Windows"}`,
+      `Theme: ${theme} | Density: ${density} | Text scale: ${textScale}% | Motion: ${motion} | Time format: ${timeFormat}`,
+      `Git installed: ${gitCheck ? (gitCheck.installed ? "yes" : "no") : "not checked"}`,
+      `Git version: ${gitCheck?.version ?? "unknown"}`,
+      `Global git identity configured: ${gitCheck ? (gitCheck.user_name && gitCheck.user_email ? "yes" : "no") : "unknown"}`,
+      `Tracked repositories: ${repos.length}`,
+      `Scheduler state: ${schedulerPaused ? "paused" : "running"}`,
+      `Pending scheduled items: ${pendingCount} | Push pending: ${pushPendingCount} | Needs attention: ${attentionCount}`,
+      `Delivery mode default: ${executionMode}`,
+      `Missed schedule policy: ${missedPolicy}`,
+      `Recent activity events sampled: ${recentEvents.length}`,
+    ];
+    return sanitizeDiagnostic(lines.join("\n"));
+  }, [
+    theme,
+    density,
+    textScale,
+    motion,
+    timeFormat,
+    gitCheck,
+    repos.length,
+    schedulerPaused,
+    pendingCount,
+    pushPendingCount,
+    attentionCount,
+    executionMode,
+    missedPolicy,
+    recentEvents.length,
+  ]);
 
   return (
-    <div className="flex h-full min-h-0 select-none bg-[var(--color-bg)]">
-      {/* Category Sidebar */}
-      <div className="w-48 shrink-0 border-r border-[var(--color-border)] bg-[var(--color-surface)] p-2">
-        <div className="px-3 py-2 text-[10px] font-semibold uppercase tracking-wider text-[var(--color-faint)]">
-          Preferences
+    <div className="flex h-full min-h-0 flex-col bg-[var(--color-workspace)] p-[var(--workspace-pad)]">
+      {/* Header */}
+      <header className="mb-3 flex shrink-0 flex-wrap items-end justify-between gap-3 px-0.5">
+        <div>
+          <h1 className="text-[24px] leading-8 font-semibold tracking-[-0.02em] text-[var(--color-text)]">
+            Settings
+          </h1>
+          <p className="text-[12px] text-[var(--color-secondary)]">
+            Appearance, repository management, Git environment, scheduling defaults, and safety.
+          </p>
         </div>
-        <div className="flex flex-col gap-0.5">
-          {TABS.map(({ id, label, icon: Icon }) => (
-            <button
-              key={id}
-              type="button"
-              onClick={() => setActiveTab(id)}
-              className={`flex items-center gap-2.5 rounded-[var(--radius-control)] px-3 py-1.5 text-left text-xs transition-colors cursor-pointer ${
-                activeTab === id
-                  ? "bg-[var(--color-surface-2)] font-semibold text-[var(--color-text)]"
-                  : "text-[var(--color-muted)] hover:bg-[var(--color-surface-2)] hover:text-[var(--color-text)]"
-              }`}
-            >
-              <Icon
-                className={`h-3.5 w-3.5 ${activeTab === id ? "text-[var(--color-accent)]" : ""}`}
-              />
-              <span>{label}</span>
-            </button>
-          ))}
-        </div>
-      </div>
 
-      {/* Detail Content Panel */}
-      <div className="min-w-0 flex-1 overflow-y-auto p-6 pb-20">
-        {/* General */}
-        {activeTab === "general" && (
-          <div className="max-w-xl animate-fadeIn">
-            <Header
-              title="General Settings"
-              desc="Configure desktop startup, system tray behavior, and window preferences."
-            />
-
-            <Section title="Startup & Window Behavior">
-              <Row
-                title="Launch with Windows"
-                desc="Start GitOutbox automatically when Windows starts up"
-              >
-                <Toggle checked={autostart} onChange={(v) => updateAppPreference("autostart", v)} />
-              </Row>
-              <Row
-                title="Start Minimized"
-                desc="Launch minimized in system tray without opening window"
-              >
-                <Toggle
-                  checked={startMinimized}
-                  onChange={(v) => updateAppPreference("start_minimized", v)}
-                />
-              </Row>
-              <Row
-                title="Close to System Tray"
-                desc="Closing application window keeps GitOutbox running in system tray"
-              >
-                <Toggle
-                  checked={closeToTray}
-                  onChange={(v) => updateAppPreference("close_to_tray", v)}
-                />
-              </Row>
-              <Row
-                title="Minimize to System Tray"
-                desc="Minimizing application window hides window from taskbar"
-              >
-                <Toggle
-                  checked={minimizeToTray}
-                  onChange={(v) => updateAppPreference("minimize_to_tray", v)}
-                />
-              </Row>
-            </Section>
-
-            {onReplayOnboarding && (
-              <Section title="Onboarding Guide">
-                <Row
-                  title="First-Launch Setup Wizard"
-                  desc="Revisit the welcome checklist, system checks, and guide"
-                >
-                  <Button variant="default" onClick={onReplayOnboarding}>
-                    <Sparkles className="h-3.5 w-3.5 mr-1 text-[var(--color-accent)]" /> Replay
-                    Guide
-                  </Button>
-                </Row>
-              </Section>
-            )}
-          </div>
-        )}
-
-        {/* Appearance */}
-        {activeTab === "appearance" && (
-          <div className="max-w-xl animate-fadeIn">
-            <Header
-              title="Appearance"
-              desc="Customize theme, layout density, motion preference, and text scaling."
-            />
-
-            <Section title="Theme">
-              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 py-1">
-                {THEME_OPTIONS.map((opt) => {
-                  const selected = theme === opt.value;
-                  return (
-                    <button
-                      key={opt.value}
-                      type="button"
-                      aria-pressed={selected}
-                      onClick={() => setTheme(opt.value)}
-                      className={`flex flex-col items-start rounded-[var(--radius-control)] border p-3 text-left transition-colors duration-[var(--duration-100)] cursor-pointer ${
-                        selected
-                          ? "border-[var(--color-brand)] bg-[var(--color-selected)]"
-                          : "border-[var(--color-border)] bg-[var(--color-canvas)] hover:bg-[var(--color-hover)]"
-                      }`}
-                    >
-                      <span className="text-[13px] font-medium text-[var(--color-text)]">
-                        {opt.label}
-                      </span>
-                      <span className="mt-0.5 text-[11px] leading-4 text-[var(--color-secondary)]">
-                        {opt.desc}
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
-            </Section>
-
-            <Section title="Density">
-              <div className="flex gap-2 py-1">
-                {DENSITY_OPTIONS.map((opt) => {
-                  const selected = density === opt.value;
-                  return (
-                    <button
-                      key={opt.value}
-                      type="button"
-                      aria-pressed={selected}
-                      onClick={() => setDensity(opt.value)}
-                      className={`flex-1 rounded-[var(--radius-control)] border px-3 py-2 text-left transition-colors duration-[var(--duration-100)] cursor-pointer ${
-                        selected
-                          ? "border-[var(--color-brand)] bg-[var(--color-selected)]"
-                          : "border-[var(--color-border)] bg-[var(--color-canvas)] hover:bg-[var(--color-hover)]"
-                      }`}
-                    >
-                      <div className="text-[13px] font-medium text-[var(--color-text)]">
-                        {opt.label}
-                      </div>
-                      <div className="mt-0.5 text-[11px] text-[var(--color-secondary)]">
-                        {opt.desc}
-                      </div>
-                    </button>
-                  );
-                })}
-              </div>
-            </Section>
-
-            <Section title="Motion & Text Scale">
-              <Row
-                title="Motion preference"
-                desc="Controls UI transitions. System follows Windows reduced-motion settings."
-              >
-                <div className="inline-flex rounded-[var(--radius-control)] border border-[var(--color-border)] bg-[var(--color-canvas)] p-0.5">
-                  {MOTION_OPTIONS.map((opt) => (
-                    <button
-                      key={opt.value}
-                      type="button"
-                      aria-pressed={motion === opt.value}
-                      onClick={() => setMotion(opt.value)}
-                      className={`rounded-[var(--radius-indicator)] px-2.5 py-1 text-[12px] font-medium transition-colors cursor-pointer ${
-                        motion === opt.value
-                          ? "bg-[var(--color-selected)] text-[var(--color-text)]"
-                          : "text-[var(--color-secondary)] hover:text-[var(--color-text)]"
-                      }`}
-                    >
-                      {opt.label}
-                    </button>
-                  ))}
-                </div>
-              </Row>
-              <Row
-                title="Text scale"
-                desc="Scales interface typography relative to the default 100% size."
-              >
-                <div className="inline-flex rounded-[var(--radius-control)] border border-[var(--color-border)] bg-[var(--color-canvas)] p-0.5 tabular-nums">
-                  {TEXT_SCALE_OPTIONS.map((opt) => (
-                    <button
-                      key={opt.value}
-                      type="button"
-                      aria-pressed={textScale === opt.value}
-                      onClick={() => setTextScale(opt.value)}
-                      className={`rounded-[var(--radius-indicator)] px-2.5 py-1 text-[12px] font-medium transition-colors cursor-pointer ${
-                        textScale === opt.value
-                          ? "bg-[var(--color-selected)] text-[var(--color-text)]"
-                          : "text-[var(--color-secondary)] hover:text-[var(--color-text)]"
-                      }`}
-                    >
-                      {opt.label}
-                    </button>
-                  ))}
-                </div>
-              </Row>
-            </Section>
-          </div>
-        )}
-
-        {/* Git */}
-        {activeTab === "git" && (
-          <div className="max-w-xl animate-fadeIn">
-            <Header
-              title="Git Management & Environment"
-              desc="Status of local Git CLI binary, identity, and repository scanner."
-            />
-
-            <Section title="System Environment & Credentials">
-              {checkingGit ? (
-                <div className="flex items-center gap-2 p-3 text-xs text-[var(--color-muted)]">
-                  <Loader2 className="h-4 w-4 animate-spin text-[var(--color-accent)]" /> Scanning
-                  Git environment...
-                </div>
-              ) : gitCheck ? (
-                <div className="divide-y divide-[var(--color-border)]">
-                  <Row title="Git CLI Installed" desc="Local executable detection">
-                    <HealthDot
-                      status={gitCheck.installed ? "green" : "red"}
-                      label={gitCheck.installed ? "Installed" : "Not Found"}
-                    />
-                  </Row>
-                  <Row title="Git Executable Path" desc="Binary location on system PATH">
-                    <Mono className="text-xs text-[var(--color-text)] truncate max-w-[220px]">
-                      {gitCheck.git_path ?? "git"}
-                    </Mono>
-                  </Row>
-                  <Row title="Git Version" desc="Installed version release string">
-                    <Mono className="text-xs text-[var(--color-text)]">
-                      {gitCheck.version ?? "Unknown"}
-                    </Mono>
-                  </Row>
-                  <Row title="Authentication Status" desc="Git identity configuration state">
-                    <HealthDot
-                      status={gitCheck.user_name && gitCheck.user_email ? "green" : "yellow"}
-                      label={
-                        gitCheck.user_name && gitCheck.user_email
-                          ? "Configured"
-                          : "Identity Missing"
-                      }
-                    />
-                  </Row>
-                  <Row title="Current User (user.name)" desc="Global commit author name">
-                    <Mono className="text-xs text-[var(--color-text)]">
-                      {gitCheck.user_name ?? "Not configured"}
-                    </Mono>
-                  </Row>
-                  <Row title="Git Email (user.email)" desc="Global commit author email">
-                    <Mono className="text-xs text-[var(--color-text)]">
-                      {gitCheck.user_email ?? "Not configured"}
-                    </Mono>
-                  </Row>
-                  <Row title="Default Branch" desc="Global init.defaultBranch setting">
-                    <Mono className="text-xs text-[var(--color-text)]">
-                      {gitCheck.default_branch ?? "main"}
-                    </Mono>
-                  </Row>
-                </div>
-              ) : (
-                <div className="p-3 text-xs text-[var(--color-danger)]">
-                  Unable to inspect Git environment.
-                </div>
-              )}
-            </Section>
-
-            <Section title="Repository Scanner">
-              <Row title="Scan Status" desc="Active tracked local repositories">
-                <span className="text-xs font-semibold text-[var(--color-text)]">
-                  {repoCount} {repoCount === 1 ? "repository" : "repositories"} tracked
-                </span>
-              </Row>
-              <Row title="Last Scan" desc="Timestamp of previous environment scan">
-                <span className="text-xs text-[var(--color-muted)]">{lastScanTime}</span>
-              </Row>
-            </Section>
-
-            <div className="mt-4 flex justify-end">
-              <Button variant="primary" onClick={loadGitCheck} disabled={checkingGit}>
-                <RefreshCw className={`h-3.5 w-3.5 mr-1 ${checkingGit ? "animate-spin" : ""}`} />{" "}
-                Rescan Environment
-              </Button>
-            </div>
-          </div>
-        )}
-
-        {/* Scheduler */}
-        {activeTab === "scheduler" && (
-          <div className="max-w-xl animate-fadeIn">
-            <Header
-              title="Scheduler UX & Diagnostics"
-              desc="Live background execution status, queue metrics, and retry policy."
-            />
-
-            <Section title="Scheduler Status & Controls">
-              <Row
-                title="Background Engine Status"
-                desc="Current execution state of the Tokio background scheduler loop"
-              >
-                <HealthDot
-                  status={schedulerPaused ? "yellow" : "green"}
-                  label={schedulerPaused ? "Paused" : "Running"}
-                />
-              </Row>
-              <Row
-                title="Scheduler Power Toggle"
-                desc={
-                  schedulerPaused
-                    ? "Resume automated commit execution"
-                    : "Pause automated commit execution"
-                }
-              >
-                <Button
-                  variant={schedulerPaused ? "primary" : "default"}
-                  onClick={handleToggleSchedulerPaused}
-                >
-                  {schedulerPaused ? (
-                    <>
-                      <Play className="h-3.5 w-3.5 mr-1" /> Resume Scheduler
-                    </>
-                  ) : (
-                    <>
-                      <Pause className="h-3.5 w-3.5 mr-1 text-[var(--color-warn)]" /> Pause
-                      Scheduler
-                    </>
-                  )}
-                </Button>
-              </Row>
-            </Section>
-
-            <Section title="Live Execution Queue Metrics">
-              <Row title="Pending Queue Count" desc="Scheduled commits waiting in queue">
-                <Mono className="text-xs font-bold text-[var(--color-accent)]">
-                  {scheduledItems.filter((i) => i.status === "Scheduled").length} pending
-                </Mono>
-              </Row>
-              <Row title="Currently Executing Item" desc="Commit currently staging or executing">
-                <span className="text-xs font-medium text-[var(--color-text)] truncate max-w-[200px]">
-                  {executingItem ? executingItem.title : "Idle (None)"}
-                </span>
-              </Row>
-              <Row title="Last Execution" desc="Result of most recent commit operation">
-                <span className="text-xs text-[var(--color-muted)] truncate max-w-[220px]">
-                  {lastExecStr}
-                </span>
-              </Row>
-              <Row title="Next Scheduled Execution" desc="Upcoming commit execution time">
-                <Mono className="text-xs text-[var(--color-text)]">{nextScheduledTimeStr}</Mono>
-              </Row>
-            </Section>
-
-            <Section title="Automated Retry Policy">
-              <Row title="Maximum Retries" desc="Push retry limit before pausing item">
-                <Mono className="text-xs text-[var(--color-text)] font-medium">3 push retries</Mono>
-              </Row>
-              <Row title="Retry Delay Intervals" desc="Backoff intervals before pausing">
-                <Mono className="text-[11px] text-[var(--color-muted)]">30s → 120s</Mono>
-              </Row>
-            </Section>
-          </div>
-        )}
-
-        {/* Execution */}
-        {activeTab === "execution" && (
-          <div className="max-w-xl animate-fadeIn">
-            <Header
-              title="Execution Mode"
-              desc="Controls how newly scheduled commits stage and push to upstream."
-            />
-
-            <Section title="Git Delivery Target">
-              <div className="divide-y divide-[var(--color-border)]">
-                {EXECUTION_MODES.map((mode) => (
-                  <label
-                    key={mode.value}
-                    className="flex cursor-pointer items-center justify-between py-2.5 px-1 hover:bg-[var(--color-surface-2)] rounded px-2"
-                  >
-                    <div>
-                      <div className="text-xs font-semibold text-[var(--color-text)]">
-                        {mode.label}
-                      </div>
-                      <div className="text-[11px] text-[var(--color-faint)]">{mode.desc}</div>
-                    </div>
-                    <input
-                      type="radio"
-                      name="execution_mode"
-                      value={mode.value}
-                      checked={executionMode === mode.value}
-                      onChange={() => handleModeChange(mode.value)}
-                      disabled={modeLoading}
-                      className="accent-[var(--color-accent)] cursor-pointer"
-                    />
-                  </label>
-                ))}
-              </div>
-            </Section>
-          </div>
-        )}
-
-        {/* Notifications */}
-        {activeTab === "notifications" && (
-          <div className="max-w-xl animate-fadeIn">
-            <Header
-              title="Desktop Notifications"
-              desc="Enable or disable granular Windows toast notifications."
-            />
-
-            <Section title="Notification Events">
-              <Row
-                title="Commit Completed"
-                desc="Notify when a local draft commit is successfully created"
-              >
-                <Toggle
-                  checked={notifyCommitSuccess}
-                  onChange={(v) => updateAppPreference("notify_commit", v)}
-                />
-              </Row>
-              <Row title="Push Completed" desc="Notify when commits are pushed to remote upstream">
-                <Toggle
-                  checked={notifyPushSuccess}
-                  onChange={(v) => updateAppPreference("notify_push", v)}
-                />
-              </Row>
-              <Row
-                title="Failed Execution"
-                desc="Notify immediately if preflight checks, staging, or push fail"
-              >
-                <Toggle
-                  checked={notifyFailure}
-                  onChange={(v) => updateAppPreference("notify_failure", v)}
-                />
-              </Row>
-              <Row
-                title="Missed Schedules"
-                desc="Notify if scheduled commits were missed while system was offline"
-              >
-                <Toggle
-                  checked={notifyMissed}
-                  onChange={(v) => updateAppPreference("notify_missed", v)}
-                />
-              </Row>
-              <Row title="Update Available" desc="Notify when a new version of GitOutbox is ready">
-                <Toggle
-                  checked={notifyUpdate}
-                  onChange={(v) => updateAppPreference("notify_update", v)}
-                />
-              </Row>
-            </Section>
-          </div>
-        )}
-
-        {/* Updates */}
-        {activeTab === "updates" && (
-          <div className="max-w-xl animate-fadeIn">
-            <Header
-              title="Software Updates"
-              desc="Check for application updates and view current build details."
-            />
-
-            <Section title="Update Settings">
-              <Row
-                title="Automatically Check for Updates"
-                desc="Check for new releases in the background periodically"
-              >
-                <Toggle
-                  checked={autoUpdateCheck}
-                  onChange={(v) => {
-                    setAutoUpdateCheck(v);
-                    saveSetting("gitoutbox.auto_update_check", v ? "1" : "0");
-                  }}
-                />
-              </Row>
-            </Section>
-
-            <Section title="Version Metrics">
-              <Row title="Current Version" desc="Installed desktop build">
-                <Mono className="text-xs text-[var(--color-accent)] font-semibold">v0.2.2</Mono>
-              </Row>
-              <Row title="Last Checked" desc="Timestamp of previous update check">
-                <span className="text-xs text-[var(--color-muted)]">{lastChecked ?? "Never"}</span>
-              </Row>
-              <Row title="Update Status" desc="Release check result">
-                {updateStatus === "up_to_date" && <StatusBadge ok={true} text="Up to date" />}
-                {updateStatus === "update_available" && latestVersion && (
-                  <a
-                    href={latestVersion.url}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="inline-flex items-center gap-1 rounded-full bg-[color-mix(in_srgb,var(--color-accent)_15%,transparent)] px-2.5 py-0.5 text-[10px] font-semibold text-[var(--color-accent)] border border-[color-mix(in_srgb,var(--color-accent)_30%,transparent)] hover:underline"
-                  >
-                    <span>Update available: {latestVersion.tag}</span>
-                    <ExternalLink className="h-3 w-3" />
-                  </a>
-                )}
-                {updateStatus === "error" && (
-                  <StatusBadge
-                    ok={false}
-                    text={updateError ? `Check failed (${updateError})` : "Check failed"}
-                  />
-                )}
-              </Row>
-            </Section>
-
-            <div className="mt-4 flex justify-end">
-              <Button variant="default" onClick={handleCheckUpdate} disabled={checkingUpdate}>
-                <RefreshCw className={`h-3.5 w-3.5 mr-1 ${checkingUpdate ? "animate-spin" : ""}`} />
-                {checkingUpdate ? "Checking for updates..." : "Check for updates"}
-              </Button>
-            </div>
-          </div>
-        )}
-
-        {/* Advanced */}
-        {activeTab === "advanced" && (
-          <div className="max-w-xl animate-fadeIn">
-            <Header
-              title="Advanced & Diagnostics"
-              desc="Diagnostic tools, log exporting, and database storage actions."
-            />
-
-            <Section title="Diagnostics & Maintenance">
-              <Row title="Export Activity Logs" desc="View or export formatted activity events log">
-                <Button variant="default" onClick={handleExportLogs}>
-                  <Download className="h-3.5 w-3.5 mr-1" /> Export Logs
-                </Button>
-              </Row>
-              <Row
-                title="Open App Logs Folder"
-                desc="Reveal application logs directory in Windows Explorer"
-              >
-                <Button variant="default" onClick={handleOpenAppData}>
-                  <FolderOpen className="h-3.5 w-3.5 mr-1" /> Open Logs Folder
-                </Button>
-              </Row>
-              <Row
-                title="Open Database Location"
-                desc="Open %APPDATA%/app.gitoutbox.desktop in Explorer"
-              >
-                <Button variant="default" onClick={handleOpenAppData}>
-                  <Database className="h-3.5 w-3.5 mr-1 text-[var(--color-accent)]" /> Open Database
-                  Location
-                </Button>
-              </Row>
-              <Row
-                title="Reset Onboarding Wizard"
-                desc="Clear onboarding status and restart initial wizard"
-              >
-                {onReplayOnboarding && (
-                  <Button variant="default" onClick={onReplayOnboarding}>
-                    <RotateCcw className="h-3.5 w-3.5 mr-1" /> Reset Onboarding
-                  </Button>
-                )}
-              </Row>
-              <Row
-                title="Clear Local State Cache"
-                desc="Reset transient UI cache and re-fetch metrics"
-              >
-                <Button variant="default" onClick={handleClearCache}>
-                  <Trash2 className="h-3.5 w-3.5 mr-1 text-[var(--color-warn)]" /> Clear Cache
-                </Button>
-              </Row>
-            </Section>
-
-            <Section title="Missed Schedules Policy">
-              <div className="divide-y divide-[var(--color-border)]">
-                {MISSED_POLICIES.map((policy) => (
-                  <label
-                    key={policy.value}
-                    className="flex cursor-pointer items-center justify-between py-2.5 px-1 hover:bg-[var(--color-surface-2)] rounded px-2"
-                  >
-                    <div>
-                      <div className="text-xs font-semibold text-[var(--color-text)]">
-                        {policy.label}
-                      </div>
-                      <div className="text-[11px] text-[var(--color-faint)]">{policy.desc}</div>
-                    </div>
-                    <input
-                      type="radio"
-                      name="missed_policy"
-                      value={policy.value}
-                      checked={missedPolicy === policy.value}
-                      onChange={() => handlePolicyChange(policy.value)}
-                      disabled={policyLoading}
-                      className="accent-[var(--color-accent)] cursor-pointer"
-                    />
-                  </label>
-                ))}
-              </div>
-            </Section>
-          </div>
-        )}
-
-        {/* About */}
-        {activeTab === "about" && (
-          <div className="max-w-xl animate-fadeIn">
-            <Header
-              title="About GitOutbox"
-              desc="Local-first Git commit scheduling desktop application."
-            />
-
-            <div className="mb-6 rounded-[var(--radius-panel)] border border-[var(--color-border)] bg-[var(--color-surface)] p-5">
-              <div className="flex items-center gap-3 mb-3">
-                <ShieldCheck className="h-6 w-6 text-[var(--color-accent)]" />
-                <div>
-                  <div className="text-sm font-bold text-[var(--color-text)]">
-                    GitOutbox Desktop
-                  </div>
-                  <div className="text-xs text-[var(--color-muted)]">
-                    Version 0.2.2 (Windows x64)
-                  </div>
-                </div>
-              </div>
-              <p className="text-xs text-[var(--color-muted)] leading-relaxed">
-                Prepare work now. Ship it on your schedule.
-                <br />
-                GitOutbox is a privacy-first utility operating entirely on your local machine with
-                your existing Git CLI and credentials.
-              </p>
-            </div>
-
-            <Section title="Links & Guides">
-              <Row
-                title="Windows SmartScreen Guide"
-                desc="Instructions for unsigned binary prompts"
-              >
-                <a
-                  href="https://github.com/i-ayushsingh/gitoutbox/blob/main/docs/SMARTSCREEN_GUIDE.md"
-                  target="_blank"
-                  rel="noreferrer"
-                  className="flex items-center gap-1 text-xs text-[var(--color-accent)] hover:underline"
-                >
-                  <span>Read Guide</span> <ExternalLink className="h-3 w-3" />
-                </a>
-              </Row>
-              <Row title="GitHub Repository" desc="Open source project homepage">
-                <a
-                  href="https://github.com/i-ayushsingh/gitoutbox"
-                  target="_blank"
-                  rel="noreferrer"
-                  className="flex items-center gap-1 text-xs text-[var(--color-accent)] hover:underline"
-                >
-                  <span>Repository</span> <ExternalLink className="h-3 w-3" />
-                </a>
-              </Row>
-              <Row title="Release Notes & Changelog" desc="Version history and release updates">
-                <a
-                  href="https://github.com/i-ayushsingh/gitoutbox/blob/main/CHANGELOG.md"
-                  target="_blank"
-                  rel="noreferrer"
-                  className="flex items-center gap-1 text-xs text-[var(--color-accent)] hover:underline"
-                >
-                  <span>Changelog</span> <ExternalLink className="h-3 w-3" />
-                </a>
-              </Row>
-              <Row title="Report an Issue" desc="Bug reports and feature requests">
-                <a
-                  href="https://github.com/i-ayushsingh/gitoutbox/issues"
-                  target="_blank"
-                  rel="noreferrer"
-                  className="flex items-center gap-1 text-xs text-[var(--color-accent)] hover:underline"
-                >
-                  <span>GitHub Issues</span> <ExternalLink className="h-3 w-3" />
-                </a>
-              </Row>
-              <Row title="License" desc="MIT Open Source License">
-                <a
-                  href="https://github.com/i-ayushsingh/gitoutbox/blob/main/LICENSE"
-                  target="_blank"
-                  rel="noreferrer"
-                  className="flex items-center gap-1 text-xs text-[var(--color-accent)] hover:underline"
-                >
-                  <span>MIT License</span> <ExternalLink className="h-3 w-3" />
-                </a>
-              </Row>
-            </Section>
-          </div>
-        )}
-      </div>
-
-      {/* Export Logs Modal */}
-      {logsModalOpen && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
-          onClick={() => setLogsModalOpen(false)}
+        {/* Compact mobile category picker */}
+        <select
+          aria-label="Settings category"
+          value={activeTab}
+          onChange={(e) => setActiveTab(e.target.value as SettingsTab)}
+          className="h-9 rounded-[8px] border border-[var(--color-border)] bg-[var(--color-surface)] px-2.5 text-[13px] text-[var(--color-text)] outline-none md:hidden"
         >
-          <div
-            className="w-full max-w-lg rounded-[var(--radius-panel)] border border-[var(--color-border)] bg-[var(--color-surface)] p-5 shadow-2xl"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="flex items-center gap-2 mb-3 text-sm font-semibold text-[var(--color-text)] border-b border-[var(--color-border)] pb-2">
-              <Terminal className="h-4 w-4 text-[var(--color-accent)]" />
-              Activity Log Export
-            </div>
-            <textarea
-              readOnly
-              value={exportedLogs}
-              rows={12}
-              className="w-full rounded-[var(--radius-control)] bg-[var(--color-surface-2)] border border-[var(--color-border)] p-3 font-[family-name:var(--font-mono)] text-[11px] text-[var(--color-text)] focus:outline-none"
-            />
-            <div className="mt-4 flex justify-end gap-2">
-              <Button variant="ghost" onClick={() => setLogsModalOpen(false)}>
-                Close
-              </Button>
-              <Button
-                variant="primary"
-                onClick={() => {
-                  navigator.clipboard.writeText(exportedLogs);
-                  alert("Logs copied to clipboard!");
-                }}
-              >
-                Copy to Clipboard
-              </Button>
-            </div>
-          </div>
+          {TABS.map((t) => (
+            <option key={t.id} value={t.id}>
+              {t.label}
+            </option>
+          ))}
+        </select>
+      </header>
+
+      {statusNotice && (
+        <div
+          role={statusNotice.kind === "error" ? "alert" : "status"}
+          className={cn(
+            "mb-3 flex shrink-0 items-center justify-between gap-2 rounded-[9px] border px-3 py-2 text-[12px]",
+            statusNotice.kind === "error"
+              ? "border-[color-mix(in_srgb,var(--color-error)_35%,transparent)] bg-[color-mix(in_srgb,var(--color-error)_10%,var(--color-surface))] text-[var(--color-error)]"
+              : "border-[var(--color-border)] bg-[var(--color-surface)] text-[var(--color-text)]",
+          )}
+        >
+          <span>{statusNotice.text}</span>
+          <IconButton label="Dismiss notice" size="icon-sm" onClick={() => setStatusNotice(null)}>
+            <X className="size-3.5" aria-hidden="true" />
+          </IconButton>
         </div>
       )}
+
+      {/* Split Desktop Settings Container */}
+      <div className="panel-surface flex min-h-0 flex-1 overflow-hidden">
+        {/* Searchable Secondary Category Rail */}
+        <nav
+          aria-label="Settings categories"
+          className="hidden w-[224px] shrink-0 flex-col border-r border-[var(--color-border-subtle)] bg-[var(--color-sidebar-secondary)] p-2.5 md:flex"
+        >
+          <SearchInput
+            data-search-input="true"
+            value={navQuery}
+            onChange={(e) => setNavQuery(e.target.value)}
+            onClear={() => setNavQuery("")}
+            placeholder="Search settings…"
+            aria-label="Search settings"
+            className="h-8 bg-[var(--color-panel)] text-[12px]"
+          />
+
+          <div className="mt-2.5 min-h-0 flex-1 space-y-0.5 overflow-y-auto">
+            {filteredTabs.length === 0 ? (
+              <p className="px-2 py-3 text-[12px] text-[var(--color-tertiary)]">
+                No matching categories.
+              </p>
+            ) : (
+              filteredTabs.map(({ id, label, icon: Icon }) => {
+                const active = activeTab === id;
+                return (
+                  <button
+                    key={id}
+                    type="button"
+                    aria-current={active ? "page" : undefined}
+                    onClick={() => setActiveTab(id)}
+                    className={cn(
+                      "flex h-8 w-full cursor-pointer items-center gap-2.5 rounded-[var(--radius-control)] border px-2.5 text-left text-[13px] font-medium transition-colors",
+                      active
+                        ? "nav-active-pill text-[var(--color-text)]"
+                        : "border-transparent text-[var(--color-secondary)] hover:bg-[var(--color-hover)] hover:text-[var(--color-text)]",
+                    )}
+                  >
+                    <Icon
+                      className={cn(
+                        "size-4 shrink-0",
+                        active ? "text-[var(--color-accent)]" : "text-[var(--color-tertiary)]",
+                      )}
+                      aria-hidden="true"
+                      strokeWidth={1.75}
+                    />
+                    <span className="truncate">{label}</span>
+                  </button>
+                );
+              })
+            )}
+          </div>
+        </nav>
+
+        {/* Settings Detail Region */}
+        <div className="min-w-0 flex-1 overflow-y-auto p-5 sm:p-6">
+          <div className="mx-auto max-w-[680px] space-y-6 pb-8">
+            {activeTab === "general" && (
+              <>
+                <SettingsHeader
+                  title="General"
+                  desc="Desktop startup, system tray behavior, and first-run setup."
+                />
+                <SettingsSection title="Startup & Window Behavior">
+                  <SettingsRow
+                    title="Launch with Windows"
+                    desc="Start GitOutbox automatically when you sign in to Windows."
+                  >
+                    <Switch
+                      aria-label="Launch with Windows"
+                      checked={autostart}
+                      onCheckedChange={(v) => updateAppPreference("autostart", v)}
+                    />
+                  </SettingsRow>
+                  <SettingsRow
+                    title="Start minimized"
+                    desc="Launch directly into the system tray without opening the main window."
+                  >
+                    <Switch
+                      aria-label="Start minimized"
+                      checked={startMinimized}
+                      onCheckedChange={(v) => updateAppPreference("start_minimized", v)}
+                    />
+                  </SettingsRow>
+                  <SettingsRow
+                    title="Close to system tray"
+                    desc="Keep GitOutbox running in the tray when the window is closed so scheduled deliveries continue."
+                  >
+                    <Switch
+                      aria-label="Close to system tray"
+                      checked={closeToTray}
+                      onCheckedChange={(v) => updateAppPreference("close_to_tray", v)}
+                    />
+                  </SettingsRow>
+                  <SettingsRow
+                    title="Minimize to system tray"
+                    desc="Hide the taskbar button when minimizing the window."
+                  >
+                    <Switch
+                      aria-label="Minimize to system tray"
+                      checked={minimizeToTray}
+                      onCheckedChange={(v) => updateAppPreference("minimize_to_tray", v)}
+                    />
+                  </SettingsRow>
+                </SettingsSection>
+
+                {onReplayOnboarding && (
+                  <SettingsSection title="Setup guide">
+                    <SettingsRow
+                      title="Open welcome & setup guide"
+                      desc="Revisit the optional theme picker, Git environment check, and repository step."
+                    >
+                      <Button variant="outline" size="sm" onClick={onReplayOnboarding}>
+                        <Sparkles
+                          className="size-3.5 text-[var(--color-accent)]"
+                          aria-hidden="true"
+                        />
+                        Open setup guide
+                      </Button>
+                    </SettingsRow>
+                  </SettingsSection>
+                )}
+              </>
+            )}
+
+            {activeTab === "appearance" && (
+              <>
+                <SettingsHeader
+                  title="Appearance"
+                  desc="Choose your workspace theme, density, typography scale, motion, and clock format."
+                />
+
+                <SettingsSection title="Theme">
+                  <div className="grid grid-cols-1 gap-2.5 p-1 sm:grid-cols-2">
+                    {THEME_OPTIONS.map((opt) => {
+                      const selected = theme === opt.value;
+                      return (
+                        <button
+                          key={opt.value}
+                          type="button"
+                          aria-pressed={selected}
+                          onClick={() => setTheme(opt.value)}
+                          className={cn(
+                            "flex cursor-pointer flex-col gap-2.5 rounded-[10px] border p-3 text-left transition-colors",
+                            selected
+                              ? "border-[var(--color-brand)] bg-[var(--color-selected)] shadow-[var(--surface-highlight)]"
+                              : "border-[var(--color-border)] bg-[var(--color-workspace)] hover:bg-[var(--color-hover)]",
+                          )}
+                        >
+                          {/* Mini workspace preview card */}
+                          <div
+                            aria-hidden="true"
+                            className="flex h-14 w-full overflow-hidden rounded-[6px] border"
+                            style={{
+                              backgroundColor: opt.preview.bg,
+                              borderColor: opt.preview.line,
+                            }}
+                          >
+                            <div
+                              className="flex w-10 flex-col gap-1.5 border-r p-1.5"
+                              style={{
+                                backgroundColor: opt.preview.rail,
+                                borderColor: opt.preview.line,
+                              }}
+                            >
+                              <span
+                                className="h-2 w-full rounded-sm"
+                                style={{ backgroundColor: opt.preview.accent }}
+                              />
+                              <span
+                                className="h-1.5 w-4/5 rounded-sm opacity-45"
+                                style={{ backgroundColor: opt.preview.line }}
+                              />
+                              <span
+                                className="h-1.5 w-3/5 rounded-sm opacity-45"
+                                style={{ backgroundColor: opt.preview.line }}
+                              />
+                            </div>
+                            <div className="flex flex-1 flex-col gap-1.5 p-2">
+                              <div
+                                className="h-3 w-2/3 rounded-sm"
+                                style={{ backgroundColor: opt.preview.panel }}
+                              />
+                              <div
+                                className="flex-1 rounded-sm border"
+                                style={{
+                                  backgroundColor: opt.preview.panel,
+                                  borderColor: opt.preview.line,
+                                }}
+                              />
+                            </div>
+                          </div>
+
+                          <div className="flex items-start justify-between gap-2">
+                            <div>
+                              <div className="text-[13px] font-semibold text-[var(--color-text)]">
+                                {opt.label}
+                              </div>
+                              <div className="mt-0.5 text-[11px] leading-4 text-[var(--color-secondary)]">
+                                {opt.desc}
+                              </div>
+                            </div>
+                            {selected && (
+                              <span className="inline-flex size-5 shrink-0 items-center justify-center rounded-full bg-[var(--color-brand)] text-white">
+                                <Check className="size-3" aria-hidden="true" />
+                              </span>
+                            )}
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </SettingsSection>
+
+                <SettingsSection title="Layout & Typography">
+                  <div className="grid grid-cols-1 gap-2 p-1 sm:grid-cols-2">
+                    {DENSITY_OPTIONS.map((opt) => {
+                      const selected = density === opt.value;
+                      return (
+                        <button
+                          key={opt.value}
+                          type="button"
+                          aria-pressed={selected}
+                          onClick={() => setDensity(opt.value)}
+                          className={cn(
+                            "cursor-pointer rounded-[9px] border px-3 py-2.5 text-left transition-colors",
+                            selected
+                              ? "border-[var(--color-brand)] bg-[var(--color-selected)]"
+                              : "border-[var(--color-border)] bg-[var(--color-workspace)] hover:bg-[var(--color-hover)]",
+                          )}
+                        >
+                          <div className="text-[13px] font-medium text-[var(--color-text)]">
+                            {opt.label}
+                          </div>
+                          <div className="mt-0.5 text-[11px] text-[var(--color-secondary)]">
+                            {opt.desc}
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <SettingsRow
+                    title="Text scale"
+                    desc="Scales interface typography relative to the default 100% size."
+                  >
+                    <SegmentedGroup
+                      label="Text scale"
+                      options={TEXT_SCALE_OPTIONS}
+                      value={textScale}
+                      onChange={setTextScale}
+                      tabular
+                    />
+                  </SettingsRow>
+
+                  <SettingsRow
+                    title="Motion preference"
+                    desc="System follows your Windows reduced-motion setting."
+                  >
+                    <SegmentedGroup
+                      label="Motion preference"
+                      options={MOTION_OPTIONS}
+                      value={motion}
+                      onChange={setMotion}
+                    />
+                  </SettingsRow>
+
+                  <SettingsRow
+                    title="Time format"
+                    desc="Applies consistently across Outbox, Calendar, Inspector, Drafts, Activity, and Status bar."
+                  >
+                    <SegmentedGroup
+                      label="Time format"
+                      options={TIME_FORMAT_OPTIONS}
+                      value={timeFormat}
+                      onChange={setTimeFormat}
+                    />
+                  </SettingsRow>
+                </SettingsSection>
+
+                <SettingsSection title="Reset appearance">
+                  <SettingsRow
+                    title="Restore default appearance"
+                    desc="Resets only theme, density, text scale, motion, and time format. Repositories, drafts, and schedules are untouched."
+                  >
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() => {
+                        resetAppearanceDefaults();
+                        showNotice("Appearance defaults restored");
+                      }}
+                    >
+                      <RotateCcw className="size-3.5" aria-hidden="true" />
+                      Restore defaults
+                    </Button>
+                  </SettingsRow>
+                </SettingsSection>
+              </>
+            )}
+
+            {activeTab === "repositories" && (
+              <>
+                <SettingsHeader
+                  title="Repositories"
+                  desc="Manage local repositories registered with GitOutbox."
+                  action={
+                    <Button variant="primary" size="sm" onClick={handleAddRepo}>
+                      <Plus className="size-3.5" aria-hidden="true" />
+                      Add repository
+                    </Button>
+                  }
+                />
+
+                <div className="relative">
+                  <Search
+                    className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-[var(--color-tertiary)]"
+                    aria-hidden="true"
+                  />
+                  <Input
+                    value={repoQuery}
+                    onChange={(e) => setRepoQuery(e.target.value)}
+                    placeholder="Filter tracked repositories…"
+                    aria-label="Filter tracked repositories"
+                    className="h-9 pl-8 text-[13px]"
+                  />
+                </div>
+
+                {filteredRepos.length === 0 ? (
+                  <div className="rounded-[var(--radius-panel)] border border-[var(--color-border-subtle)] bg-[var(--color-surface)] p-6 text-center text-[13px] text-[var(--color-secondary)]">
+                    {repos.length === 0
+                      ? "No repositories added yet. Add a local Git repository to get started."
+                      : "No repositories match your filter."}
+                  </div>
+                ) : (
+                  <div className="divide-y divide-[var(--color-border-subtle)] rounded-[var(--radius-panel)] border border-[var(--color-border)] bg-[var(--color-surface)]">
+                    {filteredRepos.map((repo) => (
+                      <div
+                        key={repo.id}
+                        className="flex flex-wrap items-center justify-between gap-3 px-4 py-3"
+                      >
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-2">
+                            <FolderGit2
+                              className="size-4 shrink-0 text-[var(--color-tertiary)]"
+                              aria-hidden="true"
+                            />
+                            <span className="truncate text-[13px] font-semibold text-[var(--color-text)]">
+                              {repo.name}
+                            </span>
+                          </div>
+                          <div
+                            className="mt-0.5 truncate font-[family-name:var(--font-mono)] text-[11px] text-[var(--color-tertiary)]"
+                            title={repo.path}
+                          >
+                            {repo.path}
+                          </div>
+                        </div>
+
+                        <div className="flex shrink-0 items-center gap-1">
+                          {onSelectRepo && (
+                            <Button
+                              variant="outline"
+                              size="sm"
+                              className="h-7 px-2.5 text-[12px]"
+                              onClick={() => onSelectRepo(repo.id)}
+                            >
+                              Open
+                            </Button>
+                          )}
+                          <IconButton
+                            label={`Reveal ${repo.name} in Explorer`}
+                            size="icon-sm"
+                            onClick={() => handleOpenInExplorer(repo.path)}
+                          >
+                            <FolderOpen className="size-3.5" aria-hidden="true" />
+                          </IconButton>
+                          <IconButton
+                            label={`Copy path for ${repo.name}`}
+                            size="icon-sm"
+                            onClick={() => copyText(repo.path, `repo-${repo.id}`, "Path copied")}
+                          >
+                            {copiedId === `repo-${repo.id}` ? (
+                              <Check
+                                className="size-3.5 text-[var(--color-success)]"
+                                aria-hidden="true"
+                              />
+                            ) : (
+                              <Copy className="size-3.5" aria-hidden="true" />
+                            )}
+                          </IconButton>
+                          <IconButton
+                            label={`Refresh repository list`}
+                            size="icon-sm"
+                            onClick={() => {
+                              refreshRepos();
+                              showNotice(`Refreshed "${repo.name}"`);
+                            }}
+                          >
+                            <RefreshCw className="size-3.5" aria-hidden="true" />
+                          </IconButton>
+                          <IconButton
+                            label={`Remove ${repo.name}`}
+                            size="icon-sm"
+                            className="hover:text-[var(--color-error)]"
+                            onClick={() => handleRemoveRepoInit(repo)}
+                          >
+                            <Trash2 className="size-3.5" aria-hidden="true" />
+                          </IconButton>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </>
+            )}
+
+            {activeTab === "git" && (
+              <>
+                <SettingsHeader
+                  title="Git"
+                  desc="Local Git CLI verification and global commit author configuration."
+                  action={
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={loadGitCheck}
+                      disabled={checkingGit}
+                    >
+                      <RefreshCw
+                        className={cn("size-3.5", checkingGit && "animate-spin")}
+                        aria-hidden="true"
+                      />
+                      Recheck Git
+                    </Button>
+                  }
+                />
+
+                <SettingsSection title="Local environment">
+                  {checkingGit ? (
+                    <div className="flex items-center gap-2 px-3 py-4 text-[13px] text-[var(--color-secondary)]">
+                      <Loader2 className="size-4 animate-spin text-[var(--color-accent)]" />
+                      Checking Git installation…
+                    </div>
+                  ) : gitCheck ? (
+                    <>
+                      <SettingsRow title="Git CLI" desc="Required for inspection and commits">
+                        <Badge variant={gitCheck.installed ? "success" : "error"}>
+                          {gitCheck.installed ? "Verified" : "Unavailable"}
+                        </Badge>
+                      </SettingsRow>
+                      <SettingsRow title="Executable path" desc="Detected binary path">
+                        <Mono className="max-w-[260px] truncate text-[12px] text-[var(--color-text)]">
+                          {gitCheck.git_path ?? "git"}
+                        </Mono>
+                      </SettingsRow>
+                      <SettingsRow title="Version" desc="Installed Git CLI release">
+                        <Mono className="text-[12px] text-[var(--color-text)]">
+                          {gitCheck.version ?? "Unknown"}
+                        </Mono>
+                      </SettingsRow>
+                      <SettingsRow
+                        title="Global author identity"
+                        desc="Used when a repository does not define local user.name / user.email"
+                      >
+                        <Badge
+                          variant={
+                            gitCheck.user_name && gitCheck.user_email ? "success" : "warning"
+                          }
+                        >
+                          {gitCheck.user_name && gitCheck.user_email ? "Configured" : "Missing"}
+                        </Badge>
+                      </SettingsRow>
+                      <SettingsRow title="user.name">
+                        <Mono className="text-[12px] text-[var(--color-text)]">
+                          {gitCheck.user_name ?? "Not set"}
+                        </Mono>
+                      </SettingsRow>
+                      <SettingsRow title="user.email">
+                        <Mono className="text-[12px] text-[var(--color-text)]">
+                          {gitCheck.user_email ?? "Not set"}
+                        </Mono>
+                      </SettingsRow>
+                      <SettingsRow title="init.defaultBranch">
+                        <Mono className="text-[12px] text-[var(--color-text)]">
+                          {gitCheck.default_branch ?? "main"}
+                        </Mono>
+                      </SettingsRow>
+                      <SettingsRow title="Last checked">
+                        <span className="text-[12px] text-[var(--color-secondary)]">
+                          {lastScanTime}
+                        </span>
+                      </SettingsRow>
+                    </>
+                  ) : (
+                    <div className="px-3 py-4 text-[13px] text-[var(--color-error)]">
+                      Unable to inspect the local Git environment. Click Recheck Git to try again.
+                    </div>
+                  )}
+                </SettingsSection>
+              </>
+            )}
+
+            {activeTab === "scheduling" && (
+              <>
+                <SettingsHeader
+                  title="Scheduling"
+                  desc="App-wide delivery defaults, missed-schedule handling, and background scheduler controls."
+                />
+
+                <SettingsSection title="Default delivery mode (applies app-wide)">
+                  <p className="px-1 pb-2 text-[12px] leading-relaxed text-[var(--color-secondary)]">
+                    New scheduled deliveries inherit this global default. Changing it does not alter
+                    already-completed commits.
+                  </p>
+                  <div className="divide-y divide-[var(--color-border-subtle)]">
+                    {EXECUTION_MODES.map((opt) => (
+                      <label
+                        key={opt.value}
+                        className="flex cursor-pointer items-start justify-between gap-4 rounded-[8px] px-2 py-2.5 hover:bg-[var(--color-hover)]"
+                      >
+                        <div>
+                          <div className="text-[13px] font-medium text-[var(--color-text)]">
+                            {opt.label}
+                          </div>
+                          <div className="mt-0.5 text-[11px] leading-relaxed text-[var(--color-secondary)]">
+                            {opt.desc}
+                          </div>
+                        </div>
+                        <input
+                          type="radio"
+                          name="execution_mode"
+                          value={opt.value}
+                          checked={executionMode === opt.value}
+                          onChange={() => handleModeChange(opt.value)}
+                          disabled={modeLoading}
+                          className="mt-1 accent-[var(--color-brand)] cursor-pointer"
+                        />
+                      </label>
+                    ))}
+                  </div>
+                </SettingsSection>
+
+                <SettingsSection title="Missed schedule policy (applies app-wide)">
+                  <div className="divide-y divide-[var(--color-border-subtle)]">
+                    {MISSED_POLICIES.map((opt) => (
+                      <label
+                        key={opt.value}
+                        className="flex cursor-pointer items-start justify-between gap-4 rounded-[8px] px-2 py-2.5 hover:bg-[var(--color-hover)]"
+                      >
+                        <div>
+                          <div className="text-[13px] font-medium text-[var(--color-text)]">
+                            {opt.label}
+                          </div>
+                          <div className="mt-0.5 text-[11px] leading-relaxed text-[var(--color-secondary)]">
+                            {opt.desc}
+                          </div>
+                        </div>
+                        <input
+                          type="radio"
+                          name="missed_policy"
+                          value={opt.value}
+                          checked={missedPolicy === opt.value}
+                          onChange={() => handlePolicyChange(opt.value)}
+                          disabled={policyLoading}
+                          className="mt-1 accent-[var(--color-brand)] cursor-pointer"
+                        />
+                      </label>
+                    ))}
+                  </div>
+                </SettingsSection>
+
+                <SettingsSection title="Background scheduler">
+                  <SettingsRow
+                    title="Scheduler status"
+                    desc="Controls whether due deliveries run automatically while GitOutbox is open."
+                  >
+                    <div className="flex items-center gap-2">
+                      <Badge variant={schedulerPaused ? "warning" : "success"}>
+                        {schedulerPaused ? "Paused" : "Running"}
+                      </Badge>
+                      <Button variant="outline" size="sm" onClick={handleToggleSchedulerPaused}>
+                        {schedulerPaused ? (
+                          <>
+                            <Play className="size-3.5" aria-hidden="true" />
+                            Resume
+                          </>
+                        ) : (
+                          <>
+                            <Pause className="size-3.5" aria-hidden="true" />
+                            Pause
+                          </>
+                        )}
+                      </Button>
+                    </div>
+                  </SettingsRow>
+                  <SettingsRow title="Queued summary">
+                    <span className="text-[12px] text-[var(--color-text)] tabular-nums">
+                      {pendingCount} scheduled
+                      {pushPendingCount > 0 ? ` · ${pushPendingCount} push pending` : ""} ·{" "}
+                      {attentionCount} {attentionCount === 1 ? "needs" : "need"} attention
+                    </span>
+                  </SettingsRow>
+                  <SettingsRow title="Next planned delivery">
+                    <Mono className="text-[12px] text-[var(--color-text)]">
+                      {nextItem?.scheduled_time
+                        ? formatDateTime(nextItem.scheduled_time, timeFormat)
+                        : "None queued"}
+                    </Mono>
+                  </SettingsRow>
+                  <SettingsRow
+                    title="Push retry policy"
+                    desc="Applied automatically on transient push failures before pausing in Push pending."
+                  >
+                    <Mono className="text-[12px] text-[var(--color-secondary)]">
+                      3 retries (30s → 120s)
+                    </Mono>
+                  </SettingsRow>
+                </SettingsSection>
+              </>
+            )}
+
+            {activeTab === "notifications" && (
+              <>
+                <SettingsHeader
+                  title="Notifications"
+                  desc="Choose which desktop toast notifications GitOutbox displays."
+                />
+                <SettingsSection title="Delivery events">
+                  <SettingsRow
+                    title="Commit completed"
+                    desc="Notify when a scheduled local commit succeeds."
+                  >
+                    <Switch
+                      aria-label="Notify on commit completed"
+                      checked={notifyCommitSuccess}
+                      onCheckedChange={(v) => updateAppPreference("notify_commit", v)}
+                    />
+                  </SettingsRow>
+                  <SettingsRow
+                    title="Push completed"
+                    desc="Notify when commits are pushed to your remote."
+                  >
+                    <Switch
+                      aria-label="Notify on push completed"
+                      checked={notifyPushSuccess}
+                      onCheckedChange={(v) => updateAppPreference("notify_push", v)}
+                    />
+                  </SettingsRow>
+                  <SettingsRow
+                    title="Execution paused or failed"
+                    desc="Notify immediately when safety checks, staging, commit, or push stop."
+                  >
+                    <Switch
+                      aria-label="Notify on execution paused or failed"
+                      checked={notifyFailure}
+                      onCheckedChange={(v) => updateAppPreference("notify_failure", v)}
+                    />
+                  </SettingsRow>
+                  <SettingsRow
+                    title="Missed schedules"
+                    desc="Notify when scheduled items were missed while the app was closed or asleep."
+                  >
+                    <Switch
+                      aria-label="Notify on missed schedules"
+                      checked={notifyMissed}
+                      onCheckedChange={(v) => updateAppPreference("notify_missed", v)}
+                    />
+                  </SettingsRow>
+                  <SettingsRow
+                    title="Release updates"
+                    desc="Notify when a manual check finds a newer GitOutbox release."
+                  >
+                    <Switch
+                      aria-label="Notify on release updates"
+                      checked={notifyUpdate}
+                      onCheckedChange={(v) => updateAppPreference("notify_update", v)}
+                    />
+                  </SettingsRow>
+                </SettingsSection>
+              </>
+            )}
+
+            {activeTab === "safety" && (
+              <>
+                <SettingsHeader
+                  title="Safety"
+                  desc="Always-on protections enforced by the Rust backend and core Git engine. These cannot be turned off."
+                />
+                <SettingsSection title="Mandatory safety invariants">
+                  {SAFETY_INVARIANTS.map((inv) => (
+                    <div key={inv.title} className="flex items-start gap-3 px-2 py-2.5">
+                      <ShieldCheck
+                        className="mt-0.5 size-4 shrink-0 text-[var(--color-success)]"
+                        aria-hidden="true"
+                      />
+                      <div>
+                        <div className="text-[13px] font-medium text-[var(--color-text)]">
+                          {inv.title}
+                        </div>
+                        <p className="mt-0.5 text-[12px] leading-relaxed text-[var(--color-secondary)]">
+                          {inv.desc}
+                        </p>
+                      </div>
+                    </div>
+                  ))}
+                </SettingsSection>
+                <p className="text-[12px] text-[var(--color-tertiary)]">
+                  Status vocabulary used across GitOutbox:{" "}
+                  {["Scheduled", "PushPending", "Paused", "Failed", "Completed"]
+                    .map(formatStatusLabel)
+                    .join(" · ")}
+                  .
+                </p>
+              </>
+            )}
+
+            {activeTab === "shortcuts" && (
+              <>
+                <SettingsHeader
+                  title="Keyboard shortcuts"
+                  desc="Shared desktop shortcuts. Custom shortcut remapping is not yet available."
+                />
+                <div className="relative">
+                  <Search
+                    className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-[var(--color-tertiary)]"
+                    aria-hidden="true"
+                  />
+                  <Input
+                    value={shortcutQuery}
+                    onChange={(e) => setShortcutQuery(e.target.value)}
+                    placeholder="Filter shortcuts…"
+                    aria-label="Filter keyboard shortcuts"
+                    className="h-9 pl-8 text-[13px]"
+                  />
+                </div>
+                <SettingsSection title="Available shortcuts">
+                  {filteredShortcuts.length === 0 ? (
+                    <p className="px-2 py-3 text-[12px] text-[var(--color-tertiary)]">
+                      No matching shortcuts.
+                    </p>
+                  ) : (
+                    filteredShortcuts.map((s) => (
+                      <div key={s.id} className="flex items-center justify-between px-2 py-2.5">
+                        <div>
+                          <div className="text-[13px] font-medium text-[var(--color-text)]">
+                            {s.label}
+                          </div>
+                          <div className="text-[11px] text-[var(--color-tertiary)]">{s.group}</div>
+                        </div>
+                        <KeyboardShortcut keys={s.keys} />
+                      </div>
+                    ))
+                  )}
+                </SettingsSection>
+              </>
+            )}
+
+            {activeTab === "storage" && (
+              <>
+                <SettingsHeader
+                  title="Data & storage"
+                  desc="Where GitOutbox stores your local SQLite database and interface preferences."
+                />
+                <SettingsSection title="Local data directory">
+                  <SettingsRow
+                    title="Application data folder"
+                    desc="Contains the local SQLite database and diagnostic files under %APPDATA%\\app.gitoutbox.desktop."
+                  >
+                    <Button variant="outline" size="sm" onClick={handleOpenAppData}>
+                      <FolderOpen className="size-3.5" aria-hidden="true" />
+                      Open folder
+                    </Button>
+                  </SettingsRow>
+                  <SettingsRow
+                    title="Clear transient view cache"
+                    desc="Resets remembered tab/view layout only. Repositories, drafts, templates, and schedules are preserved."
+                  >
+                    <Button variant="outline" size="sm" onClick={handleClearCache}>
+                      <RotateCcw className="size-3.5" aria-hidden="true" />
+                      Clear view cache
+                    </Button>
+                  </SettingsRow>
+                </SettingsSection>
+
+                <SettingsSection title="Immutable snapshot storage">
+                  <SettingsRow
+                    title="Local content-addressed blobs"
+                    desc={
+                      snapshotUsage
+                        ? `${snapshotUsage.unique_blob_count} unique · ${snapshotUsage.referenced_blob_count} referenced · ${snapshotUsage.orphan_blob_count} unreferenced (7-day grace period)`
+                        : "Deduplicated SHA-256 snapshot blobs stored outside your repositories."
+                    }
+                  >
+                    <div className="flex items-center gap-2">
+                      {snapshotUsage && (
+                        <Badge
+                          variant={
+                            snapshotUsage.limit_reached
+                              ? "error"
+                              : snapshotUsage.warning_reached
+                                ? "warning"
+                                : "neutral"
+                          }
+                        >
+                          {(snapshotUsage.total_bytes / (1024 * 1024)).toFixed(2)} MB / 1 GB
+                        </Badge>
+                      )}
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        disabled={snapshotGcBusy}
+                        onClick={handleCleanSnapshots}
+                      >
+                        <Trash2 className="size-3.5" aria-hidden="true" />
+                        {snapshotGcBusy ? "Cleaning…" : "Clean unused"}
+                      </Button>
+                    </div>
+                  </SettingsRow>
+                </SettingsSection>
+              </>
+            )}
+
+            {activeTab === "diagnostics" && (
+              <>
+                <SettingsHeader
+                  title="Diagnostics"
+                  desc="Copy a sanitized environment summary or inspect recent activity logs for troubleshooting."
+                />
+                <SettingsSection title="Sanitized environment summary">
+                  <pre className="max-h-96 overflow-auto whitespace-pre-wrap break-words rounded-[8px] border border-[var(--color-border-subtle)] bg-[var(--color-workspace)] p-3 font-[family-name:var(--font-mono)] text-[11px] leading-relaxed text-[var(--color-secondary)]">
+                    {diagnosticSummary}
+                  </pre>
+                  {diagStatus && (
+                    <p
+                      role="status"
+                      className="pt-2 text-[11px] text-[var(--color-secondary)] break-all"
+                    >
+                      {diagStatus}
+                    </p>
+                  )}
+                  <div className="flex flex-wrap justify-end gap-2 pt-2">
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() => {
+                        void api
+                          .openLogDirectory()
+                          .then(() => setDiagStatus("Opened local log directory."))
+                          .catch((e) => setDiagStatus(`Could not open logs: ${String(e)}`));
+                      }}
+                    >
+                      Open log directory
+                    </Button>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() => {
+                        void api
+                          .exportDiagnosticsBundle()
+                          .then((path) =>
+                            setDiagStatus(`Exported sanitized diagnostics to ${path}`),
+                          )
+                          .catch((e) => setDiagStatus(`Export failed: ${String(e)}`));
+                      }}
+                    >
+                      Export diagnostics
+                    </Button>
+                    <Button variant="outline" size="sm" onClick={handleExportLogs}>
+                      <Terminal className="size-3.5" aria-hidden="true" />
+                      View recent logs
+                    </Button>
+                    <Button
+                      variant="primary"
+                      size="sm"
+                      onClick={() =>
+                        copyText(diagnosticSummary, "diag", "Diagnostics summary copied")
+                      }
+                    >
+                      {copiedId === "diag" ? (
+                        <Check className="size-3.5" aria-hidden="true" />
+                      ) : (
+                        <Copy className="size-3.5" aria-hidden="true" />
+                      )}
+                      Copy summary
+                    </Button>
+                  </div>
+                </SettingsSection>
+              </>
+            )}
+
+            {activeTab === "about" && (
+              <>
+                <SettingsHeader
+                  title="About GitOutbox"
+                  desc="Local-first, open-source Git workflow and delivery manager."
+                />
+                <div className="rounded-[var(--radius-panel)] border border-[var(--color-border)] bg-[var(--color-surface)] p-5">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                      <div className="text-[16px] font-semibold text-[var(--color-text)]">
+                        GitOutbox Desktop
+                      </div>
+                      <div className="mt-0.5 text-[12px] text-[var(--color-secondary)]">
+                        Version <Mono className="text-[var(--color-text)]">0.2.2</Mono> · MIT
+                        License · Windows
+                      </div>
+                    </div>
+                    <Badge variant="neutral">Local-first</Badge>
+                  </div>
+                  <p className="mt-3 text-[13px] leading-relaxed text-[var(--color-secondary)]">
+                    Review changes, build commits, and schedule delivery from one local workspace
+                    using your existing Git CLI and credentials. Zero telemetry.
+                  </p>
+                </div>
+
+                <SettingsSection title="Release check (manual)">
+                  <SettingsRow
+                    title="Current version"
+                    desc={
+                      lastChecked
+                        ? `Last checked ${lastChecked}`
+                        : "Checks GitHub Releases only when you click Check now."
+                    }
+                  >
+                    <div className="flex items-center gap-2">
+                      {updateStatus === "up_to_date" && <Badge variant="success">Up to date</Badge>}
+                      {updateStatus === "available" && latestVersion && (
+                        <a
+                          href={latestVersion.url}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="inline-flex items-center gap-1 text-[12px] font-medium text-[var(--color-accent)] hover:underline"
+                        >
+                          {latestVersion.tag} available
+                          <ExternalLink className="size-3" aria-hidden="true" />
+                        </a>
+                      )}
+                      {updateStatus === "error" && (
+                        <Badge variant="warning">{updateError ?? "Check failed"}</Badge>
+                      )}
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        onClick={handleCheckUpdate}
+                        disabled={checkingUpdate}
+                      >
+                        <RefreshCw
+                          className={cn("size-3.5", checkingUpdate && "animate-spin")}
+                          aria-hidden="true"
+                        />
+                        {checkingUpdate ? "Checking…" : "Check now"}
+                      </Button>
+                    </div>
+                  </SettingsRow>
+                </SettingsSection>
+
+                <SettingsSection title="Project links">
+                  {[
+                    {
+                      title: "GitHub Repository",
+                      desc: "Source code and documentation",
+                      href: "https://github.com/i-ayushsingh/gitoutbox",
+                    },
+                    {
+                      title: "Changelog",
+                      desc: "Release history",
+                      href: "https://github.com/i-ayushsingh/gitoutbox/blob/main/CHANGELOG.md",
+                    },
+                    {
+                      title: "Report an Issue",
+                      desc: "Bug reports and feature feedback",
+                      href: "https://github.com/i-ayushsingh/gitoutbox/issues",
+                    },
+                    {
+                      title: "Windows SmartScreen Guide",
+                      desc: "Guidance for unsigned desktop builds",
+                      href: "https://github.com/i-ayushsingh/gitoutbox/blob/main/docs/SMARTSCREEN_GUIDE.md",
+                    },
+                    {
+                      title: "MIT License",
+                      desc: "Open source license terms",
+                      href: "https://github.com/i-ayushsingh/gitoutbox/blob/main/LICENSE",
+                    },
+                  ].map((link) => (
+                    <SettingsRow key={link.href} title={link.title} desc={link.desc}>
+                      <a
+                        href={link.href}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="inline-flex items-center gap-1 text-[12px] font-medium text-[var(--color-accent)] hover:underline"
+                      >
+                        Open
+                        <ExternalLink className="size-3" aria-hidden="true" />
+                      </a>
+                    </SettingsRow>
+                  ))}
+                </SettingsSection>
+              </>
+            )}
+          </div>
+        </div>
+      </div>
+
+      {/* Sanitized Activity Log Export Dialog */}
+      <Dialog open={logsModalOpen} onOpenChange={setLogsModalOpen}>
+        <DialogContent className="max-w-2xl">
+          <DialogHeader>
+            <DialogTitle>Recent Activity Logs (sanitized)</DialogTitle>
+            <DialogDescription>
+              Up to the 100 latest local activity events with URL credentials and auth headers
+              redacted.
+            </DialogDescription>
+          </DialogHeader>
+          <textarea
+            readOnly
+            value={exportedLogs}
+            rows={14}
+            aria-label="Sanitized activity logs"
+            className="w-full rounded-[8px] border border-[var(--color-border)] bg-[var(--color-workspace)] p-3 font-[family-name:var(--font-mono)] text-[11px] text-[var(--color-text)] focus:outline-none"
+          />
+          <DialogFooter>
+            <Button variant="ghost" onClick={() => setLogsModalOpen(false)}>
+              Close
+            </Button>
+            <Button
+              variant="primary"
+              onClick={() => copyText(exportedLogs, "logs", "Logs copied to clipboard")}
+            >
+              Copy logs
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Repository Removal Confirmation */}
+      <AlertDialog
+        open={repoToRemove != null}
+        onOpenChange={(openState) => {
+          if (!openState) setRepoToRemove(null);
+        }}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Remove {repoToRemove?.name}?</AlertDialogTitle>
+            <AlertDialogDescription>
+              {repoToRemove && (repoToRemove.draftCount > 0 || repoToRemove.scheduledCount > 0)
+                ? `This removes the repository entry plus ${repoToRemove.draftCount} draft${repoToRemove.draftCount === 1 ? "" : "s"} and ${repoToRemove.scheduledCount} scheduled item${repoToRemove.scheduledCount === 1 ? "" : "s"} from GitOutbox. Your local repository folder, working-tree files, and Git history will NOT be deleted or modified.`
+                : "Your local repository folder, working-tree files, and Git history will NOT be deleted or modified. Only the GitOutbox entry is removed."}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogAction variant="destructive" onClick={handleRemoveRepoConfirm}>
+              Remove from GitOutbox
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </div>
   );
 }
 
-function Header({ title, desc }: { title: string; desc: string }) {
+function SettingsHeader({
+  title,
+  desc,
+  action,
+}: {
+  title: string;
+  desc: string;
+  action?: React.ReactNode;
+}) {
   return (
-    <div className="mb-5 border-b border-[var(--color-border)] pb-3">
-      <h1 className="text-base font-bold text-[var(--color-text)]">{title}</h1>
-      <p className="text-xs text-[var(--color-muted)] mt-0.5">{desc}</p>
+    <div className="flex flex-wrap items-start justify-between gap-3 border-b border-[var(--color-border-subtle)] pb-3">
+      <div>
+        <h2 className="text-[18px] leading-6 font-semibold tracking-[-0.015em] text-[var(--color-text)]">
+          {title}
+        </h2>
+        <p className="mt-1 text-[13px] text-[var(--color-secondary)]">{desc}</p>
+      </div>
+      {action}
     </div>
   );
 }
 
-function Section({ title, children }: { title: string; children: React.ReactNode }) {
+function SettingsSection({ title, children }: { title: string; children: React.ReactNode }) {
   return (
-    <div className="mb-6">
-      <h2 className="mb-2 text-[10px] font-semibold uppercase tracking-wider text-[var(--color-faint)]">
+    <section className="space-y-2">
+      <h3 className="text-[11px] font-medium uppercase tracking-[0.06em] text-[var(--color-tertiary)]">
         {title}
-      </h2>
-      <div className="rounded-[var(--radius-panel)] border border-[var(--color-border)] bg-[var(--color-surface)] p-3 divide-y divide-[var(--color-border)]">
+      </h3>
+      <div className="divide-y divide-[var(--color-border-subtle)] rounded-[var(--radius-panel)] border border-[var(--color-border)] bg-[var(--color-surface)] px-3 py-1.5">
         {children}
       </div>
-    </div>
+    </section>
   );
 }
 
-function Row({
+function SettingsRow({
   title,
   desc,
   children,
@@ -1225,11 +2051,13 @@ function Row({
   children: React.ReactNode;
 }) {
   return (
-    <div className="flex items-center justify-between py-2.5 first:pt-1 last:pb-1">
-      <div className="pr-4 min-w-0 flex-1">
-        <div className="text-xs font-semibold text-[var(--color-text)]">{title}</div>
+    <div className="flex flex-wrap items-center justify-between gap-3 py-2.5">
+      <div className="min-w-0 flex-1 pr-2">
+        <div className="text-[13px] font-medium text-[var(--color-text)]">{title}</div>
         {desc && (
-          <div className="text-[11px] text-[var(--color-muted)] mt-0.5 leading-snug">{desc}</div>
+          <div className="mt-0.5 text-[12px] leading-snug text-[var(--color-secondary)]">
+            {desc}
+          </div>
         )}
       </div>
       <div className="shrink-0">{children}</div>
@@ -1237,50 +2065,43 @@ function Row({
   );
 }
 
-function Toggle({ checked, onChange }: { checked: boolean; onChange: (v: boolean) => void }) {
+function SegmentedGroup<T extends string>({
+  label,
+  options,
+  value,
+  onChange,
+  tabular = false,
+}: {
+  label: string;
+  options: { value: T; label: string }[];
+  value: T;
+  onChange: (next: T) => void;
+  tabular?: boolean;
+}) {
   return (
-    <button
-      type="button"
-      onClick={() => onChange(!checked)}
-      className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none ${
-        checked ? "bg-[var(--color-accent)]" : "bg-[var(--color-border-strong)]"
-      }`}
+    <fieldset
+      className={cn(
+        "inline-flex rounded-[8px] border border-[var(--color-border)] bg-[var(--color-workspace)] p-0.5",
+        tabular && "tabular-nums",
+      )}
     >
-      <span
-        className={`pointer-events-none inline-block h-4 w-4 transform rounded-full bg-white shadow ring-0 transition duration-200 ease-in-out ${
-          checked ? "translate-x-4" : "translate-x-0"
-        }`}
-      />
-    </button>
-  );
-}
-
-function HealthDot({ status, label }: { status: "green" | "yellow" | "red"; label: string }) {
-  const colors = {
-    green: "bg-[var(--color-ok)] text-[var(--color-ok)]",
-    yellow: "bg-[var(--color-warn)] text-[var(--color-warn)]",
-    red: "bg-[var(--color-danger)] text-[var(--color-danger)]",
-  }[status];
-
-  return (
-    <div className="inline-flex items-center gap-1.5 rounded-full bg-[var(--color-surface-2)] px-2.5 py-1 text-[11px] font-medium border border-[var(--color-border)]">
-      <span className={`h-2 w-2 rounded-full ${colors}`} />
-      <span className="text-[var(--color-text)]">{label}</span>
-    </div>
-  );
-}
-
-function StatusBadge({ ok, text }: { ok: boolean; text: string }) {
-  return (
-    <div
-      className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold ${
-        ok
-          ? "bg-[color-mix(in_srgb,var(--color-ok)_15%,transparent)] text-[var(--color-ok)] border border-[color-mix(in_srgb,var(--color-ok)_30%,transparent)]"
-          : "bg-[color-mix(in_srgb,var(--color-danger)_15%,transparent)] text-[var(--color-danger)] border border-[color-mix(in_srgb,var(--color-danger)_30%,transparent)]"
-      }`}
-    >
-      {ok ? <Check className="h-3 w-3" /> : <X className="h-3 w-3" />}
-      <span>{text}</span>
-    </div>
+      <legend className="sr-only">{label}</legend>
+      {options.map((opt) => (
+        <button
+          key={opt.value}
+          type="button"
+          aria-pressed={value === opt.value}
+          onClick={() => onChange(opt.value)}
+          className={cn(
+            "cursor-pointer rounded-[6px] px-2.5 py-1 text-[12px] font-medium transition-colors",
+            value === opt.value
+              ? "bg-[var(--color-control)] text-[var(--color-text)] shadow-[var(--surface-highlight)]"
+              : "text-[var(--color-secondary)] hover:text-[var(--color-text)]",
+          )}
+        >
+          {opt.label}
+        </button>
+      ))}
+    </fieldset>
   );
 }

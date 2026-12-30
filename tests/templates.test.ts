@@ -127,7 +127,7 @@ const templates = [
 const last = "fix: update {stem}";
 const found = templates.find((t) => t.name === last);
 assert.ok(found, "last template should be found");
-assert.equal(found!.name, "fix: update {stem}");
+assert.equal(found?.name, "fix: update {stem}");
 
 // Simulate: last template deleted → fall back to first
 const deletedLast = "nonexistent template";

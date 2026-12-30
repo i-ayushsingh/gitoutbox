@@ -1,17 +1,26 @@
 import {
   AlertTriangle,
+  Calendar,
   CalendarClock,
   CheckCircle2,
   Clock,
   FileText,
   GitBranch,
   Inbox,
+  List,
   Plus,
   RefreshCw,
   Upload,
   XCircle,
 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useAppearance } from "../../design-system/themes/themeEngine";
+import {
+  formatDeliveryModeLabel,
+  formatShortTime,
+  formatStatusLabel,
+  isAttentionStatus,
+} from "../../features/scheduling/scheduleUtils";
 import type { QueueItem, Repository } from "../../lib/ipc";
 import { cn } from "../../lib/utils";
 import {
@@ -29,6 +38,26 @@ import {
 } from "../ui";
 import { DeliveryInspector } from "./DeliveryInspector";
 import { WorkflowIllustration } from "./WorkflowIllustration";
+
+const OutboxCalendarView = lazy(() =>
+  import("../../features/outbox/OutboxCalendarAndList").then((m) => ({
+    default: m.OutboxCalendarView,
+  })),
+);
+const OutboxListView = lazy(() =>
+  import("../../features/outbox/OutboxCalendarAndList").then((m) => ({
+    default: m.OutboxListView,
+  })),
+);
+
+const DeliveryJobsPanel = lazy(() =>
+  import("../../features/delivery/DeliveryJobsPanel").then((m) => ({
+    default: m.DeliveryJobsPanel,
+  })),
+);
+
+type OutboxViewMode = "timeline" | "calendar" | "list" | "jobs";
+const OUTBOX_VIEW_KEY = "gitoutbox.outbox_view";
 
 export type OutboxFilter = "all" | "today" | "upcoming" | "attention";
 
@@ -51,8 +80,7 @@ const FILTER_OPTIONS: { id: OutboxFilter; label: string }[] = [
   { id: "attention", label: "Needs attention" },
 ];
 
-function getDayBounds(): { start: number; end: number } {
-  const now = new Date();
+export function getOutboxDayBounds(now: Date = new Date()): { start: number; end: number } {
   const start = new Date(now.getFullYear(), now.getMonth(), now.getDate());
   const end = new Date(start);
   end.setDate(end.getDate() + 1);
@@ -60,6 +88,22 @@ function getDayBounds(): { start: number; end: number } {
     start: Math.floor(start.getTime() / 1000),
     end: Math.floor(end.getTime() / 1000),
   };
+}
+
+export function isItemInToday(item: QueueItem, now: Date = new Date()): boolean {
+  if (!ACTIVE_OUTBOX_STATUSES.has(item.status) || item.scheduled_time == null) return false;
+  const { start, end } = getOutboxDayBounds(now);
+  return item.scheduled_time >= start && item.scheduled_time < end;
+}
+
+export function isItemUpcoming(item: QueueItem, now: Date = new Date()): boolean {
+  if (item.status !== "Scheduled" || item.scheduled_time == null) return false;
+  const { end } = getOutboxDayBounds(now);
+  return item.scheduled_time >= end;
+}
+
+export function isItemNeedsAttention(item: QueueItem): boolean {
+  return isAttentionStatus(item.status);
 }
 
 function getDayGroupLabel(scheduledTime: number | null): { title: string; subtitle: string } {
@@ -129,24 +173,11 @@ function getStatusMeta(status: string): {
     default:
       return {
         tone: "info",
-        label: status,
+        label: formatStatusLabel(status),
         icon: Clock,
         nodeClass:
           "border-[var(--color-border)] bg-[var(--color-elevated)] text-[var(--color-info)]",
       };
-  }
-}
-
-function formatMode(mode: string): string {
-  switch (mode) {
-    case "commit_only":
-      return "Commit only";
-    case "commit_and_push":
-      return "Commit & push";
-    case "push_at_end":
-      return "Push at end";
-    default:
-      return mode.replaceAll("_", " ");
   }
 }
 
@@ -175,10 +206,34 @@ export function OutboxView({
   onRefresh: () => void;
   initialSelectedId?: number | null;
 }) {
+  const { timeFormat } = useAppearance();
   const [query, setQuery] = useState("");
   const [selectedId, setSelectedId] = useState<number | null>(initialSelectedId);
+  const [viewMode, setViewMode] = useState<OutboxViewMode>(() => {
+    try {
+      const saved = localStorage.getItem(OUTBOX_VIEW_KEY);
+      if (saved === "timeline" || saved === "calendar" || saved === "list" || saved === "jobs")
+        return saved;
+    } catch {}
+    return "timeline";
+  });
+  const handleViewModeChange = (next: OutboxViewMode) => {
+    setViewMode(next);
+    try {
+      localStorage.setItem(OUTBOX_VIEW_KEY, next);
+    } catch {}
+  };
   const contentContainerRef = useRef<HTMLDivElement | null>(null);
   const [containerWidth, setContainerWidth] = useState<number>(1120);
+  const [jobCounts, setJobCounts] = useState<{ active: number; attention: number }>({
+    active: 0,
+    attention: 0,
+  });
+  const handleJobsChanged = useCallback((active: number, attention: number) => {
+    setJobCounts((prev) =>
+      prev.active === active && prev.attention === attention ? prev : { active, attention },
+    );
+  }, []);
   const lastTriggerRef = useRef<HTMLButtonElement | null>(null);
   const repoMap = useMemo(() => new Map(repositories.map((r) => [r.id, r])), [repositories]);
 
@@ -226,14 +281,9 @@ export function OutboxView({
   );
 
   const counts = useMemo(() => {
-    const { end } = getDayBounds();
-    const attention = activeItems.filter(
-      (i) => i.status === "Paused" || i.status === "Failed",
-    ).length;
+    const attention = activeItems.filter(isItemNeedsAttention).length;
     const scheduled = activeItems.filter((i) => i.status === "Scheduled").length;
-    const upcoming = activeItems.filter(
-      (i) => i.status === "Scheduled" && i.scheduled_time != null && i.scheduled_time >= end,
-    ).length;
+    const upcoming = activeItems.filter((i) => isItemUpcoming(i)).length;
     const nextItem = activeItems
       .filter((i) => i.status === "Scheduled" && i.scheduled_time != null)
       .sort((a, b) => (a.scheduled_time ?? 0) - (b.scheduled_time ?? 0))[0];
@@ -248,19 +298,16 @@ export function OutboxView({
   }, [activeItems, activeTodayItems]);
 
   const filteredItems = useMemo(() => {
-    const { end } = getDayBounds();
     let source: QueueItem[];
     switch (filter) {
       case "today":
         source = activeTodayItems;
         break;
       case "upcoming":
-        source = activeItems.filter(
-          (i) => i.status === "Scheduled" && i.scheduled_time != null && i.scheduled_time >= end,
-        );
+        source = activeItems.filter((i) => isItemUpcoming(i));
         break;
       case "attention":
-        source = activeItems.filter((i) => i.status === "Paused" || i.status === "Failed");
+        source = activeItems.filter(isItemNeedsAttention);
         break;
       default:
         source = activeItems;
@@ -306,15 +353,28 @@ export function OutboxView({
   }, [filteredItems]);
 
   const summaryParts: string[] = [];
-  summaryParts.push(`${counts.scheduled} scheduled`);
-  if (counts.nextTime != null) {
-    const nextStr = new Date(counts.nextTime * 1000).toLocaleTimeString([], {
-      hour: "2-digit",
-      minute: "2-digit",
-    });
-    summaryParts.push(`Next delivery at ${nextStr}`);
+  if (viewMode === "jobs") {
+    summaryParts.push(`${jobCounts.active} active job${jobCounts.active === 1 ? "" : "s"}`);
+    if (jobCounts.attention > 0) {
+      summaryParts.push(`${jobCounts.attention} need attention`);
+    }
+  } else {
+    summaryParts.push(`${counts.scheduled} scheduled`);
+    if (counts.nextTime != null) {
+      summaryParts.push(`Next delivery at ${formatShortTime(counts.nextTime, timeFormat)}`);
+    }
+    if (jobCounts.active > 0) {
+      summaryParts.push(`${jobCounts.active} delivery job${jobCounts.active === 1 ? "" : "s"}`);
+    }
   }
-  const summaryText = counts.all === 0 ? "No active deliveries queued" : summaryParts.join(" · ");
+  const summaryText =
+    viewMode === "jobs"
+      ? jobCounts.active === 0
+        ? "No active delivery jobs"
+        : summaryParts.join(" · ")
+      : counts.all === 0 && jobCounts.active === 0
+        ? "No active deliveries queued"
+        : summaryParts.join(" · ");
 
   const handleCloseInspector = () => {
     setSelectedId(null);
@@ -430,177 +490,242 @@ export function OutboxView({
               })}
             </div>
 
-            <div className="hidden md:flex items-center gap-2 text-[12px] text-[var(--color-secondary)] tabular-nums">
-              <Inbox className="size-3.5 text-[var(--color-tertiary)]" aria-hidden="true" />
-              <span>
-                {filteredItems.length} {filteredItems.length === 1 ? "delivery" : "deliveries"}
-              </span>
+            <div className="flex items-center gap-2">
+              <div className="hidden md:flex items-center gap-1.5 text-[12px] text-[var(--color-secondary)] tabular-nums">
+                <Inbox className="size-3.5 text-[var(--color-tertiary)]" aria-hidden="true" />
+                <span>
+                  {viewMode === "jobs"
+                    ? `${jobCounts.active} active ${jobCounts.active === 1 ? "job" : "jobs"}`
+                    : `${filteredItems.length} ${filteredItems.length === 1 ? "delivery" : "deliveries"}`}
+                </span>
+              </div>
+
+              <fieldset className="inline-flex items-center rounded-[8px] border border-[var(--color-border-subtle)] bg-[var(--color-workspace)] p-0.5">
+                <legend className="sr-only">Delivery view mode</legend>
+                {(
+                  [
+                    { id: "timeline", label: "Timeline", icon: Clock },
+                    { id: "calendar", label: "Calendar", icon: Calendar },
+                    { id: "list", label: "List", icon: List },
+                    { id: "jobs", label: "Jobs & Rules", icon: CalendarClock },
+                  ] as const
+                ).map(({ id, label, icon: Icon }) => (
+                  <button
+                    key={id}
+                    type="button"
+                    aria-pressed={viewMode === id}
+                    onClick={() => handleViewModeChange(id)}
+                    className={cn(
+                      "inline-flex h-6.5 cursor-pointer items-center gap-1 rounded-[6px] px-2 text-[12px] font-medium transition-colors",
+                      viewMode === id
+                        ? "bg-[var(--color-control)] text-[var(--color-text)] shadow-[var(--surface-highlight)]"
+                        : "text-[var(--color-secondary)] hover:text-[var(--color-text)]",
+                    )}
+                  >
+                    <Icon className="size-3.5" aria-hidden="true" />
+                    <span className="hidden sm:inline">{label}</span>
+                  </button>
+                ))}
+              </fieldset>
             </div>
           </div>
 
-          {/* Delivery Timeline Body */}
-          <div className="min-h-0 flex-1 overflow-y-auto px-4 py-3">
-            {error ? (
-              <ErrorState title="Could not load Outbox" message={error} onRetry={onRefresh} />
-            ) : loading && allItems.length === 0 ? (
-              <LoadingState label="Loading scheduled deliveries…" rows={6} />
-            ) : grouped.length === 0 ? (
-              query.trim() ? (
-                <EmptyState
-                  icon={CalendarClock}
-                  title="No matching deliveries"
-                  hint="Try a different search term or clear your filter."
-                  action={
-                    <Button variant="default" size="sm" onClick={() => setQuery("")}>
-                      Clear filter
-                    </Button>
-                  }
+          {/* Delivery Body: Timeline / Calendar / List / Jobs & Rules */}
+          {viewMode === "jobs" && repositories.length > 0 ? (
+            <div className="min-h-0 flex-1 overflow-y-auto p-4">
+              <Suspense fallback={<LoadingState label="Loading delivery jobs…" rows={6} />}>
+                <DeliveryJobsPanel
+                  repositoryId={repositories[0].id}
+                  repositories={repositories}
+                  onJobsChanged={handleJobsChanged}
                 />
-              ) : filter === "attention" ? (
-                <EmptyState
-                  icon={CheckCircle2}
-                  title="All clear"
-                  hint="No scheduled commits are paused or failing right now."
+              </Suspense>
+            </div>
+          ) : viewMode === "calendar" && !error && !(loading && allItems.length === 0) ? (
+            <div className="min-h-0 flex-1 overflow-hidden">
+              <Suspense fallback={<LoadingState label="Loading calendar…" rows={6} />}>
+                <OutboxCalendarView
+                  items={filteredItems}
+                  reposById={repoMap}
+                  selectedId={selectedId}
+                  onSelect={(id) => setSelectedId(id)}
                 />
+              </Suspense>
+            </div>
+          ) : viewMode === "list" &&
+            !error &&
+            !(loading && allItems.length === 0) &&
+            filteredItems.length > 0 ? (
+            <Suspense fallback={<LoadingState label="Loading list…" rows={6} />}>
+              <OutboxListView
+                items={filteredItems}
+                reposById={repoMap}
+                selectedId={selectedId}
+                onSelect={(id) => setSelectedId(id)}
+              />
+            </Suspense>
+          ) : (
+            <div className="min-h-0 flex-1 overflow-y-auto px-4 py-3">
+              {error ? (
+                <ErrorState title="Could not load Outbox" message={error} onRetry={onRefresh} />
+              ) : loading && allItems.length === 0 ? (
+                <LoadingState label="Loading scheduled deliveries…" rows={6} />
+              ) : grouped.length === 0 ? (
+                query.trim() ? (
+                  <EmptyState
+                    icon={CalendarClock}
+                    title="No matching deliveries"
+                    hint="Try a different search term or clear your filter."
+                    action={
+                      <Button variant="default" size="sm" onClick={() => setQuery("")}>
+                        Clear filter
+                      </Button>
+                    }
+                  />
+                ) : filter === "attention" ? (
+                  <EmptyState
+                    icon={CheckCircle2}
+                    title="All clear"
+                    hint="No scheduled commits are paused or failing right now."
+                  />
+                ) : (
+                  <EmptyState
+                    icon={CalendarClock}
+                    title={
+                      filter === "today"
+                        ? "Nothing scheduled today"
+                        : filter === "upcoming"
+                          ? "No upcoming deliveries"
+                          : "Your outbox is empty"
+                    }
+                    hint="Select a repository from the sidebar, review changes, create draft commits, and schedule them."
+                  />
+                )
               ) : (
-                <EmptyState
-                  icon={CalendarClock}
-                  title={
-                    filter === "today"
-                      ? "Nothing scheduled today"
-                      : filter === "upcoming"
-                        ? "No upcoming deliveries"
-                        : "Your outbox is empty"
-                  }
-                  hint="Select a repository from the sidebar, review changes, create draft commits, and schedule them."
-                />
-              )
-            ) : (
-              <div className="flex flex-col gap-5 pb-3">
-                {grouped.map((group) => (
-                  <div
-                    key={`${group.title}-${group.subtitle}`}
-                    className={cn(
-                      "grid grid-cols-1 gap-2",
-                      !isCompactTimeline && "sm:grid-cols-[112px_minmax(0,1fr)] sm:gap-5",
-                    )}
-                  >
-                    {/* Date header: left rail on wide widths, stacked header when compact/inspector open */}
+                <div className="flex flex-col gap-5 pb-3">
+                  {grouped.map((group) => (
                     <div
+                      key={`${group.title}-${group.subtitle}`}
                       className={cn(
-                        "flex items-baseline gap-2 px-1",
-                        !isCompactTimeline && "sm:block sm:pt-2.5 sm:text-right",
+                        "grid grid-cols-1 gap-2",
+                        !isCompactTimeline && "sm:grid-cols-[112px_minmax(0,1fr)] sm:gap-5",
                       )}
                     >
-                      <div className="text-[14px] leading-5 font-semibold text-[var(--color-text)]">
-                        {group.title}
+                      {/* Date header: left rail on wide widths, stacked header when compact/inspector open */}
+                      <div
+                        className={cn(
+                          "flex items-baseline gap-2 px-1",
+                          !isCompactTimeline && "sm:block sm:pt-2.5 sm:text-right",
+                        )}
+                      >
+                        <div className="text-[14px] leading-5 font-semibold text-[var(--color-text)]">
+                          {group.title}
+                        </div>
+                        <div className="text-[12px] leading-4 text-[var(--color-tertiary)]">
+                          {group.subtitle}
+                        </div>
                       </div>
-                      <div className="text-[12px] leading-4 text-[var(--color-tertiary)]">
-                        {group.subtitle}
-                      </div>
-                    </div>
 
-                    {/* Vertical Timeline Spine + Rows */}
-                    <ul className="relative flex flex-col gap-1.5 before:pointer-events-none before:absolute before:bottom-5 before:left-[19px] before:top-5 before:w-px before:bg-[var(--color-border-subtle)]">
-                      {group.items.map((item) => {
-                        const repo = repoMap.get(item.repository_id);
-                        const meta = getStatusMeta(item.status);
-                        const Icon = meta.icon;
-                        const isSelected = selectedId === item.id;
-                        const subject =
-                          item.commit_message?.split("\n")[0] || item.title || "Untitled commit";
-                        const timeStr = item.scheduled_time
-                          ? new Date(item.scheduled_time * 1000).toLocaleTimeString([], {
-                              hour: "2-digit",
-                              minute: "2-digit",
-                            })
-                          : "—";
+                      {/* Vertical Timeline Spine + Rows */}
+                      <ul className="relative flex flex-col gap-1.5 before:pointer-events-none before:absolute before:bottom-5 before:left-[19px] before:top-5 before:w-px before:bg-[var(--color-border-subtle)]">
+                        {group.items.map((item) => {
+                          const repo = repoMap.get(item.repository_id);
+                          const meta = getStatusMeta(item.status);
+                          const Icon = meta.icon;
+                          const isSelected = selectedId === item.id;
+                          const subject =
+                            item.commit_message?.split("\n")[0] || item.title || "Untitled commit";
+                          const timeStr = item.scheduled_time
+                            ? formatShortTime(item.scheduled_time, timeFormat)
+                            : "—";
 
-                        return (
-                          <li key={item.id} className="relative">
-                            <button
-                              type="button"
-                              aria-pressed={isSelected}
-                              onClick={(e) => {
-                                lastTriggerRef.current = e.currentTarget;
-                                setSelectedId((prev) => (prev === item.id ? null : item.id));
-                              }}
-                              onDoubleClick={() => onOpenRepo(item.repository_id)}
-                              className={cn(
-                                "group relative flex min-h-[var(--size-outbox-row)] w-full items-center gap-3.5 rounded-[10px] border px-2.5 py-[var(--row-pad-y)] text-left transition-[background-color,border-color,box-shadow] duration-[var(--duration-120)] cursor-pointer",
-                                isSelected
-                                  ? "border-[var(--active-nav-border)] bg-[var(--color-selected)] shadow-[var(--surface-highlight)]"
-                                  : "border-transparent hover:border-[var(--color-border-subtle)] hover:bg-[var(--color-elevated)]",
-                              )}
-                            >
-                              {/* Timeline Icon Node */}
-                              <span
-                                aria-hidden="true"
+                          return (
+                            <li key={item.id} className="relative">
+                              <button
+                                type="button"
+                                aria-pressed={isSelected}
+                                onClick={(e) => {
+                                  lastTriggerRef.current = e.currentTarget;
+                                  setSelectedId((prev) => (prev === item.id ? null : item.id));
+                                }}
+                                onDoubleClick={() => onOpenRepo(item.repository_id)}
                                 className={cn(
-                                  "relative z-10 inline-flex size-8 shrink-0 items-center justify-center rounded-[8px] border transition-transform duration-[var(--duration-120)]",
-                                  meta.nodeClass,
+                                  "group relative flex min-h-[var(--size-outbox-row)] w-full items-center gap-3.5 rounded-[10px] border px-2.5 py-[var(--row-pad-y)] text-left transition-[background-color,border-color,box-shadow] duration-[var(--duration-120)] cursor-pointer",
+                                  isSelected
+                                    ? "border-[var(--active-nav-border)] bg-[var(--color-selected)] shadow-[var(--surface-highlight)]"
+                                    : "border-transparent hover:border-[var(--color-border-subtle)] hover:bg-[var(--color-elevated)]",
                                 )}
                               >
-                                <Icon className="size-4" strokeWidth={1.75} />
-                              </span>
-
-                              {/* Commit Subject & Repo Metadata */}
-                              <div className="min-w-0 flex-1">
-                                <div
-                                  title={subject}
-                                  className="truncate text-[14px] leading-5 font-medium text-[var(--color-text)]"
+                                {/* Timeline Icon Node */}
+                                <span
+                                  aria-hidden="true"
+                                  className={cn(
+                                    "relative z-10 inline-flex size-8 shrink-0 items-center justify-center rounded-[8px] border transition-transform duration-[var(--duration-120)]",
+                                    meta.nodeClass,
+                                  )}
                                 >
-                                  {subject}
-                                </div>
-                                <div className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[12px] leading-4 text-[var(--color-secondary)]">
-                                  {repo && (
+                                  <Icon className="size-4" strokeWidth={1.75} />
+                                </span>
+
+                                {/* Commit Subject & Repo Metadata */}
+                                <div className="min-w-0 flex-1">
+                                  <div
+                                    title={subject}
+                                    className="truncate text-[14px] leading-5 font-medium text-[var(--color-text)]"
+                                  >
+                                    {subject}
+                                  </div>
+                                  <div className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[12px] leading-4 text-[var(--color-secondary)]">
+                                    {repo && (
+                                      <span
+                                        title={repo.path}
+                                        className="truncate max-w-[180px] font-medium text-[var(--color-secondary)]"
+                                      >
+                                        {repo.name}
+                                      </span>
+                                    )}
                                     <span
-                                      title={repo.path}
-                                      className="truncate max-w-[180px] font-medium text-[var(--color-secondary)]"
+                                      title={item.target_branch}
+                                      className="inline-flex max-w-[160px] items-center gap-1 rounded-[5px] bg-[var(--color-workspace)] px-1.5 py-0.5 font-[family-name:var(--font-mono)] text-[11px] text-[var(--color-secondary)]"
                                     >
-                                      {repo.name}
+                                      <GitBranch className="size-2.5 shrink-0" aria-hidden="true" />
+                                      <span className="truncate">{item.target_branch}</span>
+                                    </span>
+                                    <span className="inline-flex items-center gap-1 tabular-nums text-[var(--color-tertiary)]">
+                                      <FileText className="size-3" aria-hidden="true" />
+                                      {item.files.length}{" "}
+                                      {item.files.length === 1 ? "file" : "files"}
+                                    </span>
+                                  </div>
+                                </div>
+
+                                {/* Right-aligned Time, Mode & Status */}
+                                <div className="flex shrink-0 items-center gap-3 pl-2">
+                                  {!isCompactTimeline && (
+                                    <span className="hidden lg:inline-flex items-center">
+                                      <Badge variant="default">
+                                        {formatDeliveryModeLabel(item.execution_mode)}
+                                      </Badge>
                                     </span>
                                   )}
-                                  <span
-                                    title={item.target_branch}
-                                    className="inline-flex max-w-[160px] items-center gap-1 rounded-[5px] bg-[var(--color-workspace)] px-1.5 py-0.5 font-[family-name:var(--font-mono)] text-[11px] text-[var(--color-secondary)]"
-                                  >
-                                    <GitBranch className="size-2.5 shrink-0" aria-hidden="true" />
-                                    <span className="truncate">{item.target_branch}</span>
+                                  <span className="inline-flex w-[76px] justify-end whitespace-nowrap font-[family-name:var(--font-mono)] text-[12px] text-[var(--color-secondary)] tabular-nums">
+                                    {timeStr}
                                   </span>
-                                  <span className="inline-flex items-center gap-1 tabular-nums text-[var(--color-tertiary)]">
-                                    <FileText className="size-3" aria-hidden="true" />
-                                    {item.files.length} {item.files.length === 1 ? "file" : "files"}
-                                  </span>
+                                  <div className="hidden sm:flex w-[88px] justify-end">
+                                    <StatusIndicator tone={meta.tone} label={meta.label} />
+                                  </div>
                                 </div>
-                              </div>
-
-                              {/* Right-aligned Time, Mode & Status */}
-                              <div className="flex shrink-0 items-center gap-3 pl-2">
-                                {!isCompactTimeline && (
-                                  <span className="hidden lg:inline-flex items-center">
-                                    <Badge variant="default">
-                                      {formatMode(item.execution_mode)}
-                                    </Badge>
-                                  </span>
-                                )}
-                                <span className="inline-flex w-[76px] justify-end whitespace-nowrap font-[family-name:var(--font-mono)] text-[12px] text-[var(--color-secondary)] tabular-nums">
-                                  {timeStr}
-                                </span>
-                                <div className="hidden sm:flex w-[88px] justify-end">
-                                  <StatusIndicator tone={meta.tone} label={meta.label} />
-                                </div>
-                              </div>
-                            </button>
-                          </li>
-                        );
-                      })}
-                    </ul>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
+                              </button>
+                            </li>
+                          );
+                        })}
+                      </ul>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
         </section>
 
         {/* Contextual Floating Inspector (desktop ≥ 1100px, only rendered when item selected) */}

@@ -211,6 +211,8 @@
 :root,
 [data-theme] {
   --color-bg: var(--color-canvas);
+  --color-panel: var(--color-surface);
+  --color-inspector: var(--color-surface);
   --color-surface-2: var(--color-elevated);
   --color-muted: var(--color-secondary);
   --color-faint: var(--color-tertiary);

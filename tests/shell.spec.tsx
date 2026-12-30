@@ -258,17 +258,17 @@ describe("App shell (Phase 4D)", () => {
     search.blur();
     await user.keyboard("{Control>}3{/Control}");
     await waitFor(() => {
-      expect(screen.getByText("Commit Templates")).toBeInTheDocument();
+      expect(screen.getByRole("heading", { name: "Templates" })).toBeInTheDocument();
     });
 
     await user.keyboard("{Control>},{/Control}");
     await waitFor(() => {
-      expect(screen.getByRole("heading", { name: "General Settings" })).toBeInTheDocument();
+      expect(screen.getByRole("heading", { name: "General" })).toBeInTheDocument();
     });
 
     await user.click(screen.getByRole("button", { name: "Appearance" }));
     expect(screen.getByRole("heading", { name: "Appearance" })).toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: /OLED Black/i }));
+    await user.click(screen.getByRole("button", { name: /^OLED\b/i }));
     expect(document.documentElement.getAttribute("data-theme")).toBe("oled");
 
     await user.keyboard("{Control>}1{/Control}");

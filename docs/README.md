@@ -41,3 +41,4 @@ Central navigation hub for product direction, architecture, engineering, safety,
 - **Phase 0 Audit:** [Executive Summary](audit/00-executive-summary.md) (`docs/audit/00–10`)
 - **Phase 0.5 Stabilization:** [Progress](stabilization/PROGRESS.md) & [Final Verification](stabilization/08-final-verification.md) (`docs/stabilization/00–08`)
 - **Phase 2 Engineering Foundation:** [Progress](engineering/PHASE-2-PROGRESS.md)
+- **Phase 4 Frontend Reconstruction:** [Final Report](frontend/PHASE-4-FINAL-REPORT.md) · [Progress](frontend/PHASE-4-PROGRESS.md) · [4I Settings & Onboarding](frontend/04I-settings-and-onboarding.md) · [4J Verification](frontend/04J-frontend-verification.md)

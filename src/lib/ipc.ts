@@ -212,12 +212,14 @@ export const api = {
     commit_message: string,
     target_branch: string,
     files: QueueItemFile[],
+    confirm_refingerprint?: boolean,
   ) =>
     invoke<void>("update_queue_item_full", {
       id,
       commit_message,
       target_branch,
       files,
+      confirm_refingerprint,
     }),
 
   removeQueueItem: (id: number) => invoke<void>("remove_queue_item", { id }),
@@ -293,4 +295,410 @@ export const api = {
   setAppPreferences: (prefs: AppPreferences) => invoke<void>("set_app_preferences", { prefs }),
 
   openAppDataDir: () => invoke<void>("open_app_data_dir"),
+
+  createDraftSnapshot: (item_id: number) =>
+    invoke<DraftSnapshot>("create_draft_snapshot", { item_id }),
+
+  getSnapshotStatus: (item_id: number) =>
+    invoke<SnapshotStatus>("get_snapshot_status", { item_id }),
+
+  compareSnapshotToWorktree: (item_id: number) =>
+    invoke<SnapshotComparison>("compare_snapshot_to_worktree", { item_id }),
+
+  reviseDraftSnapshot: (item_id: number) =>
+    invoke<DraftSnapshot>("revise_draft_snapshot", { item_id }),
+
+  getSnapshotStorageUsage: () => invoke<SnapshotStorageUsage>("get_snapshot_storage_usage"),
+
+  gcSnapshots: () => invoke<SnapshotGcResult>("gc_snapshots"),
+
+  diffSnapshotFile: (item_id: number, file_path: string) =>
+    invoke<FileDiff>("diff_snapshot_file", { item_id, file_path }),
+
+  getExecutionAttempts: (queue_item_id?: number, repository_id?: number, limit?: number) =>
+    invoke<ExecutionAttempt[]>("get_execution_attempts", { queue_item_id, repository_id, limit }),
+
+  resolveUncertainAttempt: (attempt_id: number, resolution: string, commit_hash?: string) =>
+    invoke<void>("resolve_uncertain_attempt", { attempt_id, resolution, commit_hash }),
+
+  listRemotes: (repository_id: number) => invoke<RemoteInfo[]>("list_remotes", { repository_id }),
+
+  listLocalCommits: (repository_id: number, branch?: string, limit?: number) =>
+    invoke<LocalCommit[]>("list_local_commits", { repository_id, branch, limit }),
+
+  inspectOutgoingCommits: (
+    repository_id: number,
+    remote_name: string,
+    target_branch: string,
+    target_commit_oid: string,
+  ) =>
+    invoke<OutgoingCommits>("inspect_outgoing_commits", {
+      repository_id,
+      remote_name,
+      target_branch,
+      target_commit_oid,
+    }),
+
+  scheduleCommitJob: (
+    repository_id: number,
+    queue_item_id: number,
+    target_branch: string,
+    scheduled_time: number | null,
+  ) =>
+    invoke<DeliveryJob>("schedule_commit_job", {
+      repository_id,
+      queue_item_id,
+      target_branch,
+      scheduled_time,
+    }),
+
+  schedulePushJob: (args: {
+    repository_id: number;
+    queue_item_id?: number | null;
+    depends_on_job_id?: number | null;
+    target_branch: string;
+    remote_name: string;
+    target_commit_oid?: string | null;
+    scheduled_time?: number | null;
+  }) => invoke<DeliveryJob>("schedule_push_job", args),
+
+  scheduleCommitAndPushIndependent: (args: {
+    repository_id: number;
+    queue_item_id: number;
+    target_branch: string;
+    remote_name: string;
+    commit_time: number | null;
+    push_time: number | null;
+  }) => invoke<[DeliveryJob, DeliveryJob]>("schedule_commit_and_push_independent", args),
+
+  scheduleExistingCommitPush: (args: {
+    repository_id: number;
+    target_branch: string;
+    remote_name: string;
+    commit_oid: string;
+    scheduled_time: number | null;
+  }) => invoke<DeliveryJob>("schedule_existing_commit_push", args),
+
+  listDeliveryJobs: (repository_id?: number, status?: string) =>
+    invoke<DeliveryJob[]>("list_delivery_jobs", { repository_id, status }),
+
+  cancelDeliveryJob: (job_id: number) => invoke<void>("cancel_delivery_job", { job_id }),
+
+  rescheduleDeliveryJob: (job_id: number, new_time: number) =>
+    invoke<void>("reschedule_delivery_job", { job_id, new_time }),
+
+  checkRemoteDeliveryJob: (job_id: number) =>
+    invoke<RemoteCheckResult>("check_remote_delivery_job", { job_id }),
+
+  retryPushDeliveryJob: (job_id: number) =>
+    invoke<PushAttemptResult>("retry_push_delivery_job", { job_id }),
+
+  createRecurringRule: (input: RecurringRuleInput) =>
+    invoke<RecurringRuleWithMeta>("create_recurring_rule", { input }),
+
+  updateRecurringRule: (rule_id: number, input: RecurringRuleInput) =>
+    invoke<RecurringRuleWithMeta>("update_recurring_rule", { rule_id, input }),
+
+  listRecurringRules: (repository_id?: number) =>
+    invoke<RecurringRuleWithMeta[]>("list_recurring_rules", { repository_id }),
+
+  toggleRecurringRule: (rule_id: number, paused: boolean) =>
+    invoke<void>("toggle_recurring_rule", { rule_id, paused }),
+
+  deleteRecurringRule: (rule_id: number) => invoke<void>("delete_recurring_rule", { rule_id }),
+
+  previewRecurringOccurrences: (rule_id: number, count?: number) =>
+    invoke<ResolvedOccurrence[]>("preview_recurring_occurrences", { rule_id, count }),
+
+  previewRecurringDraft: (input: RecurringRuleInput, count?: number) =>
+    invoke<ResolvedOccurrence[]>("preview_recurring_draft", { input, count }),
+
+  scheduleBatchCommitAndPushAtEnd: (args: {
+    repository_id: number;
+    items: { queue_item_id: number; target_branch: string; scheduled_time: number | null }[];
+    remote_name: string;
+    push_time: number | null;
+  }) => invoke<[DeliveryJob[], DeliveryJob]>("schedule_batch_commit_and_push_at_end", args),
+
+  executePushExistingNow: (args: {
+    repository_id: number;
+    target_branch: string;
+    remote_name: string;
+    commit_oid: string;
+  }) => invoke<PushAttemptResult>("execute_push_existing_now", args),
+
+  listRepoBranches: (repository_id: number) =>
+    invoke<string[]>("list_repo_branches", { repository_id }),
+
+  getDiagnosticsSummary: () => invoke<DiagnosticsBundle>("get_diagnostics_summary"),
+
+  exportDiagnosticsBundle: (output_path?: string) =>
+    invoke<string>("export_diagnostics_bundle", { output_path }),
+
+  getLogDirectory: () => invoke<string>("get_log_directory"),
+
+  openLogDirectory: () => invoke<void>("open_log_directory"),
+
+  getShutdownStatus: () => invoke<ShutdownStatus>("get_shutdown_status"),
+
+  confirmGracefulShutdown: () => invoke<void>("confirm_graceful_shutdown"),
 };
+
+export type SnapshotState =
+  "no_snapshot" | "captured" | "working_tree_changed" | "unavailable" | "corrupted" | "unsupported";
+
+export interface DraftSnapshot {
+  id: number;
+  queue_item_id: number;
+  repository_id: number;
+  revision: number;
+  target_branch: string;
+  base_head: string | null;
+  file_count: number;
+  total_bytes: number;
+  status: string;
+  created_at: number;
+}
+
+export interface DraftSnapshotFile {
+  id: number;
+  snapshot_id: number;
+  path: string;
+  original_path: string | null;
+  change_type: string;
+  file_mode: string;
+  sha256: string | null;
+  byte_size: number;
+}
+
+export interface SnapshotStatus {
+  state: SnapshotState;
+  message: string | null;
+  snapshot: DraftSnapshot | null;
+  files: DraftSnapshotFile[];
+}
+
+export interface SnapshotFileComparison {
+  path: string;
+  original_path: string | null;
+  change_type: string;
+  file_mode: string;
+  snapshot_sha256: string | null;
+  current_sha256: string | null;
+  state: string;
+  byte_size: number;
+}
+
+export interface SnapshotComparison {
+  state: SnapshotState;
+  snapshot: DraftSnapshot;
+  files: SnapshotFileComparison[];
+}
+
+export interface SnapshotStorageUsage {
+  total_bytes: number;
+  unique_blob_count: number;
+  referenced_blob_count: number;
+  orphan_blob_count: number;
+  orphan_bytes: number;
+  warn_limit_bytes: number;
+  hard_limit_bytes: number;
+  max_file_bytes: number;
+  warning_reached: boolean;
+  limit_reached: boolean;
+}
+
+export interface SnapshotGcResult {
+  deleted_blobs: number;
+  freed_bytes: number;
+  removed_temp_files: number;
+  storage: SnapshotStorageUsage;
+}
+
+export interface AppErrorEnvelope {
+  code: string;
+  message: string;
+  commit_created: "yes" | "no" | "unknown";
+  pushed: "yes" | "no" | "unknown";
+  safe_next_step: string;
+}
+
+export function parseAppError(err: unknown): AppErrorEnvelope {
+  if (err && typeof err === "object" && "code" in err && "message" in err) {
+    const e = err as Partial<AppErrorEnvelope>;
+    return {
+      code: String(e.code ?? "UNKNOWN_ERROR"),
+      message: String(e.message ?? "Operation failed."),
+      commit_created:
+        e.commit_created === "yes" || e.commit_created === "no" ? e.commit_created : "unknown",
+      pushed: e.pushed === "yes" || e.pushed === "no" ? e.pushed : "unknown",
+      safe_next_step: String(e.safe_next_step ?? "Review repository state before retrying."),
+    };
+  }
+  const text = String(err ?? "Unknown error");
+  const codeMatch = text.match(/^\[([A-Z0-9_]+)\]\s*/);
+  const commitMatch = text.match(/Commit created:\s*(yes|no|unknown)/i);
+  const pushedMatch = text.match(/Pushed:\s*(yes|no|unknown)/i);
+  return {
+    code: codeMatch?.[1] ?? "OPERATION_FAILED",
+    message: text,
+    commit_created: (commitMatch?.[1]?.toLowerCase() as "yes" | "no" | "unknown") ?? "unknown",
+    pushed: (pushedMatch?.[1]?.toLowerCase() as "yes" | "no" | "unknown") ?? "unknown",
+    safe_next_step: "Inspect repository state and retry when safe.",
+  };
+}
+
+export interface ExecutionAttempt {
+  id: number;
+  idempotency_key: string;
+  queue_item_id: number | null;
+  delivery_job_id: number | null;
+  repository_id: number;
+  target_branch: string;
+  snapshot_id: number | null;
+  snapshot_revision: number | null;
+  expected_parent_head: string | null;
+  expected_commit_tree: string | null;
+  pre_commit_head: string | null;
+  post_commit_head: string | null;
+  phase: string;
+  commit_outcome: string;
+  push_outcome: string;
+  error_code: string | null;
+  sanitized_error: string | null;
+  recovery_hint: string | null;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface RemoteInfo {
+  name: string;
+  sanitized_url: string;
+}
+
+export interface LocalCommit {
+  oid: string;
+  short_oid: string;
+  author: string;
+  subject: string;
+  committed_at: number;
+}
+
+export interface OutgoingCommits {
+  remote_name: string;
+  target_branch: string;
+  target_commit_oid: string;
+  remote_tip_oid: string | null;
+  commits: LocalCommit[];
+  earlier_commits_included: boolean;
+  note: string | null;
+}
+
+export interface DeliveryJob {
+  id: number;
+  idempotency_key: string;
+  job_kind: "commit" | "push";
+  repository_id: number;
+  queue_item_id: number | null;
+  depends_on_job_id: number | null;
+  target_branch: string;
+  remote_name: string | null;
+  remote_url_sanitized: string | null;
+  target_commit_oid: string | null;
+  status: string;
+  scheduled_time: number | null;
+  schedule_kind: string;
+  timezone: string | null;
+  commit_outcome: string;
+  push_outcome: string;
+  last_error: string | null;
+  retry_count: number;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface RemoteCheckResult {
+  status: "present" | "unconfirmed";
+  exact_match: boolean;
+  remote_tip_oid: string | null;
+  detail: string;
+}
+
+export interface PushAttemptResult {
+  outcome: "success" | "rejected" | "pre_send_failed" | "unknown";
+  code: string | null;
+  detail: string;
+}
+
+export interface RecurringRuleInput {
+  repository_id: number;
+  name: string;
+  frequency: "daily" | "weekdays" | "weekly" | "custom_days";
+  days_of_week: string;
+  local_time: string;
+  start_date: string;
+  end_date: string | null;
+  max_occurrences: number | null;
+  target_branch: string;
+  execution_mode: "commit_only" | "commit_and_push";
+  remote_name: string | null;
+}
+
+export interface RecurringRuleWithMeta {
+  id: number;
+  repository_id: number;
+  name: string;
+  frequency: string;
+  days_of_week: string;
+  local_time: string;
+  timezone: string;
+  start_date: string;
+  end_date: string | null;
+  max_occurrences: number | null;
+  occurrences_materialized: number;
+  target_branch: string;
+  execution_mode: string;
+  remote_name: string | null;
+  status: "active" | "paused" | "completed";
+  eligible_draft_count: number;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface ResolvedOccurrence {
+  occurrence_key: string;
+  local_date: string;
+  local_time: string;
+  scheduled_time: number;
+  dst_note: string | null;
+  dst_explanation: string | null;
+}
+
+export interface DiagnosticsBundle {
+  generated_at: number;
+  app_version: string;
+  os: string;
+  arch: string;
+  schema_version: number;
+  scheduler_paused: boolean;
+  repository_count: number;
+  scheduled_jobs: number;
+  running_jobs: number;
+  push_pending_jobs: number;
+  uncertain_jobs: number;
+  uncertain_attempts: number;
+  snapshot_bytes: number;
+  snapshot_blobs: number;
+  recurring_rules: number;
+  log_excerpt: string[];
+  privacy_notice: string;
+}
+
+export interface ShutdownStatus {
+  scheduled_count: number;
+  running_count: number;
+  push_pending_count: number;
+  uncertain_count: number;
+  requires_warning: boolean;
+  warning_message: string | null;
+}

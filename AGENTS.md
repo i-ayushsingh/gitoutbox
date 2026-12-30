@@ -76,6 +76,13 @@ Never claim `code-verified` as `test-verified` or `runtime-verified`. Never use 
 - Keep docs synchronized with code (use relative links, distinguish existing vs planned behavior, preserve historical `docs/audit/` and `docs/stabilization/` records).
 - Work with minimal surgical diffs; avoid unnecessary abstractions and repeated full builds during iteration.
 
+## Phase 5 Execution Workflow (Lean)
+- Read only relevant docs and source files (see [docs/architecture/PHASE-5-PLAN.md](docs/architecture/PHASE-5-PLAN.md)).
+- Run targeted tests for each implementation subphase (`5B`–`5I`); defer full suites, audits, and consolidated reports to `5J`.
+- Capture screenshots only when user-facing interfaces change.
+- Avoid unrelated refactoring, duplicate reports, or automatic staging/committing/pushing.
+- Keep `crates/gitoutbox-core` zero-dependency (`std` only) and preserve all Git safety invariants.
+
 ## Definition of Done
 Relevant tests pass, formatting/lint checks pass, Git safety invariants remain intact, docs are updated if behavior/contracts changed, and verification claims use accurate terminology.
 

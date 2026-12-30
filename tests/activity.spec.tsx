@@ -37,10 +37,10 @@ describe("ActivityView", () => {
     render(<ActivityView />);
 
     await waitFor(() => {
-      expect(screen.getByText("Push Deferred")).toBeInTheDocument();
+      expect(screen.getByText("Push deferred")).toBeInTheDocument();
     });
-    expect(screen.getByText("Push Retried")).toBeInTheDocument();
-    expect(screen.getByText("Commit Executed")).toBeInTheDocument();
-    expect(screen.queryByText("Push Completed")).not.toBeInTheDocument();
+    expect(screen.getByText("Push retried")).toBeInTheDocument();
+    expect(screen.getByText("Commit executed")).toBeInTheDocument();
+    expect(screen.queryByText("Push completed")).not.toBeInTheDocument();
   });
 });

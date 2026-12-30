@@ -17,6 +17,7 @@ import {
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { BrandMark } from "../../design-system/icons/BrandMark";
+import { KEYBOARD_SHORTCUTS } from "../../features/shortcuts/shortcuts";
 import type { Repository } from "../../lib/ipc";
 import { cn } from "../../lib/utils";
 import {
@@ -49,15 +50,7 @@ const PRIMARY_NAV: { id: GlobalView; label: string; shortcut: string; icon: type
   { id: "templates", label: "Templates", shortcut: "Ctrl+3", icon: Files },
 ];
 
-const SHORTCUTS_LIST = [
-  { keys: "Ctrl+B", label: "Toggle sidebar" },
-  { keys: "Ctrl+1", label: "Open Outbox" },
-  { keys: "Ctrl+2", label: "Open Activity" },
-  { keys: "Ctrl+3", label: "Open Templates" },
-  { keys: "Ctrl+,", label: "Open Settings" },
-  { keys: "Ctrl+F", label: "Search current view" },
-  { keys: "Esc", label: "Close inspector / overlay" },
-];
+const SHORTCUTS_LIST = KEYBOARD_SHORTCUTS;
 
 export interface RepoBadgeCounts {
   pending: number;
@@ -113,6 +106,7 @@ export function LeftRail({
   onRefreshRepo,
   onOpenInExplorer,
   onRemoveRepo,
+  onReplayOnboarding,
 }: {
   view: GlobalView | "repo";
   repoId: number | null;
@@ -129,6 +123,7 @@ export function LeftRail({
   onRefreshRepo: (id: number) => void;
   onOpenInExplorer: (path: string) => void;
   onRemoveRepo: (id: number, name: string) => void;
+  onReplayOnboarding?: () => void;
 }) {
   const [repoQuery, setRepoQuery] = useState("");
   const [copiedId, setCopiedId] = useState<number | null>(null);
@@ -494,6 +489,15 @@ export function LeftRail({
             <p className="mt-3 border-t border-[var(--color-border-subtle)] pt-2.5 text-[12px] leading-4 text-[var(--color-secondary)]">
               GitOutbox runs locally with your Git CLI. No remote telemetry or accounts.
             </p>
+            {onReplayOnboarding && (
+              <button
+                type="button"
+                onClick={onReplayOnboarding}
+                className="mt-2 w-full cursor-pointer rounded-[var(--radius-control)] border border-[var(--color-border)] bg-[var(--color-surface)] px-2.5 py-1.5 text-center text-[12px] font-medium text-[var(--color-text)] transition-colors hover:bg-[var(--color-hover)]"
+              >
+                Open setup guide
+              </button>
+            )}
           </PopoverContent>
         </Popover>
 

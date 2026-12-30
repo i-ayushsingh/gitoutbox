@@ -399,12 +399,22 @@ fn item_and_batch_share_branch_preflight_and_repository_identity_gate() {
 #[test]
 fn execution_paths_contain_no_broad_reset_cleanup() {
     let source = include_str!("../src/execution.rs");
-    let commands = include_str!("../src/commands.rs");
+    let command_modules = [
+        include_str!("../src/commands/mod.rs"),
+        include_str!("../src/commands/repo.rs"),
+        include_str!("../src/commands/drafts.rs"),
+        include_str!("../src/commands/scheduling.rs"),
+        include_str!("../src/commands/execution.rs"),
+        include_str!("../src/commands/system.rs"),
+        include_str!("../src/commands/diff.rs"),
+    ];
     let core_executor = include_str!("../../crates/gitoutbox-core/src/executor.rs");
     assert!(!source.contains("reset_index_to_head"));
     assert!(!source.contains("git reset"));
-    assert!(!commands.contains("reset_index_to_head"));
-    assert!(!commands.contains("git reset"));
+    for commands in command_modules {
+        assert!(!commands.contains("reset_index_to_head"));
+        assert!(!commands.contains("git reset"));
+    }
     assert!(!core_executor.contains("reset --hard"));
     assert!(!core_executor.contains("reset --merge"));
     assert!(!core_executor.contains("reset --keep"));

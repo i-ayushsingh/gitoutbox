@@ -542,7 +542,7 @@ fn push_at_end_semantics_deferred_push() {
 }
 
 #[test]
-fn edit_scheduled_item_recaptures_fingerprints() {
+fn edit_scheduled_item_message_preserves_fingerprints_and_pauses_on_disk_drift() {
     let (repo, _) = baseline_repo("edit-scheduled");
     let path = db_path("edit-scheduled-db");
     let db = Db::open(&path).unwrap();
@@ -555,7 +555,7 @@ fn edit_scheduled_item_recaptures_fingerprints() {
     let orig_fps = db.get_item_fingerprints(id).unwrap();
     assert!(orig_fps[0].is_some());
 
-    // Modify a.txt and update the scheduled item
+    // Modify a.txt on disk and perform a message-only edit on the scheduled item.
     std::fs::write(repo.join("a.txt"), "changed again\n").unwrap();
     let files = vec![QueueItemFile {
         path: "a.txt".to_string(),
@@ -565,16 +565,22 @@ fn edit_scheduled_item_recaptures_fingerprints() {
     db.update_queue_item_full(id, "feat: modified message", "main", &files)
         .unwrap();
 
-    // Verify fingerprints were updated/recaptured
+    // Safety invariant (Phase 4F.8): message-only edit MUST preserve original fingerprint.
     let new_fps = db.get_item_fingerprints(id).unwrap();
-    assert!(new_fps[0].is_some());
-    assert_ne!(orig_fps[0], new_fps[0]);
+    assert_eq!(orig_fps[0], new_fps[0]);
 
-    // Tick scheduler and verify it executes successfully with no fingerprint errors
+    // Tick scheduler and verify fingerprint mismatch pauses execution without committing.
     tick_scheduler(&db, &locks, None);
     let (status, hash, _, _) = raw_status(&db, id);
-    assert_eq!(status, "Completed");
-    assert!(hash.is_some());
+    let err = db.get_queue_item(id).unwrap().last_error;
+    assert_eq!(status, "Paused");
+    assert!(hash.is_none());
+    assert!(
+        err.unwrap_or_default()
+            .to_lowercase()
+            .contains("fingerprint"),
+        "expected fingerprint mismatch pause reason"
+    );
 }
 
 #[test]
