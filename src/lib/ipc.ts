@@ -13,6 +13,43 @@ export interface Change {
   staged: boolean;
 }
 
+export type DiffStatus = "ok" | "binary" | "oversized" | "unsupported" | "missing" | "error";
+
+export type DiffCompareSource = "worktree_vs_index" | "index_vs_head" | "worktree_vs_head";
+
+export interface DiffLine {
+  kind: "context" | "add" | "remove";
+  old_line: number | null;
+  new_line: number | null;
+  content: string;
+  no_newline: boolean;
+}
+
+export interface DiffHunk {
+  header: string;
+  old_start: number;
+  old_lines: number;
+  new_start: number;
+  new_lines: number;
+  lines: DiffLine[];
+}
+
+export interface FileDiff {
+  status: DiffStatus;
+  path: string;
+  original_path: string | null;
+  change_type: ChangeType | null;
+  comparison_source: string;
+  staged: boolean;
+  additions: number;
+  deletions: number;
+  truncated: boolean;
+  is_empty_file: boolean;
+  line_ending: string;
+  message: string | null;
+  hunks: DiffHunk[];
+}
+
 export interface GitCheck {
   installed: boolean;
   version: string | null;
@@ -124,6 +161,8 @@ export interface AppPreferences {
 export const api = {
   gitCheck: () => invoke<GitCheck>("git_check"),
   inspectRepository: (path: string) => invoke<RepoStatus>("inspect_repository", { path }),
+  inspectFileDiff: (repository_id: number, path: string, compare_source?: DiffCompareSource) =>
+    invoke<FileDiff>("inspect_file_diff", { repository_id, path, compare_source }),
   getStatus: (path: string) => invoke<Change[]>("get_status", { path }),
   addRepository: (path: string) => invoke<AddRepositoryResult>("add_repository", { path }),
   listRepositories: () => invoke<Repository[]>("list_repositories"),

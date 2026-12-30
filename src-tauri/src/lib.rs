@@ -545,6 +545,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             commands::git_check,
             commands::inspect_repository,
+            commands::inspect_file_diff,
             commands::get_status,
             commands::add_repository,
             commands::list_repositories,

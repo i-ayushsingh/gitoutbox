@@ -71,6 +71,7 @@ pub struct GitOutput {
     pub stderr: String,
     pub code: Option<i32>,
     pub success: bool,
+    pub stdout_truncated: bool,
 }
 
 /// Run `git <args>` in `cwd` (if given), capturing stdout/stderr/exit code.
@@ -83,6 +84,28 @@ fn run_git_with_options(
     args: &[&str],
     timeout: Duration,
     read_only: bool,
+) -> Result<GitOutput, GitError> {
+    run_git_with_limits(cwd, args, timeout, read_only, None)
+}
+
+/// Run a read-only Git command with an explicit stdout byte cap and timeout.
+/// When stdout exceeds `max_stdout_bytes`, stops accumulating (draining pipe
+/// cleanly so the child never blocks) and sets `stdout_truncated = true`.
+pub fn run_git_readonly_bounded(
+    cwd: &Path,
+    args: &[&str],
+    timeout: Duration,
+    max_stdout_bytes: usize,
+) -> Result<GitOutput, GitError> {
+    run_git_with_limits(Some(cwd), args, timeout, true, Some(max_stdout_bytes))
+}
+
+fn run_git_with_limits(
+    cwd: Option<&Path>,
+    args: &[&str],
+    timeout: Duration,
+    read_only: bool,
+    max_stdout_bytes: Option<usize>,
 ) -> Result<GitOutput, GitError> {
     let mut cmd = Command::new("git");
     #[cfg(target_os = "windows")]
@@ -114,12 +137,35 @@ fn run_git_with_options(
     let stdout_pipe = child.stdout.take();
     let stderr_pipe = child.stderr.take();
 
-    let stdout_handle = std::thread::spawn(move || -> Vec<u8> {
+    let stdout_handle = std::thread::spawn(move || -> (Vec<u8>, bool) {
         let mut buf = Vec::new();
+        let mut truncated = false;
         if let Some(mut out) = stdout_pipe {
-            let _ = out.read_to_end(&mut buf);
+            if let Some(limit) = max_stdout_bytes {
+                let mut chunk = [0u8; 8192];
+                loop {
+                    match out.read(&mut chunk) {
+                        Ok(0) => break,
+                        Ok(n) => {
+                            if buf.len() < limit {
+                                let rem = limit - buf.len();
+                                let take = n.min(rem);
+                                buf.extend_from_slice(&chunk[..take]);
+                                if take < n {
+                                    truncated = true;
+                                }
+                            } else {
+                                truncated = true;
+                            }
+                        }
+                        Err(_) => break,
+                    }
+                }
+            } else {
+                let _ = out.read_to_end(&mut buf);
+            }
         }
-        buf
+        (buf, truncated)
     });
 
     let stderr_handle = std::thread::spawn(move || -> Vec<u8> {
@@ -169,7 +215,7 @@ fn run_git_with_options(
         }
     };
 
-    let stdout = stdout_handle.join().unwrap_or_default();
+    let (stdout, stdout_truncated) = stdout_handle.join().unwrap_or_default();
     let stderr_raw = stderr_handle.join().unwrap_or_default();
     let truncated = stderr_raw.len() >= MAX_STDERR_BYTES;
     let mut stderr = sanitize(&String::from_utf8_lossy(&stderr_raw));
@@ -181,6 +227,7 @@ fn run_git_with_options(
         stderr,
         code: status.code(),
         success: status.success(),
+        stdout_truncated,
     })
 }
 
