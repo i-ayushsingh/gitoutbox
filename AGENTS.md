@@ -8,6 +8,7 @@ For approved product direction and next-release requirements (`R01`–`R10`), re
 - [docs/product/GitOutbox-PRD.md](docs/product/GitOutbox-PRD.md)
 - [docs/product/DECISIONS.md](docs/product/DECISIONS.md) (7 confirmed decisions — authoritative)
 - [docs/product/ROADMAP.md](docs/product/ROADMAP.md) (master Phase 0–10 roadmap)
+- [docs/design/README.md](docs/design/README.md) (approved Phase 3J design system spec — implementation begins in Phase 4)
 
 ## Instruction Hierarchy
 1. Direct user instructions
@@ -83,6 +84,7 @@ Relevant tests pass, formatting/lint checks pass, Git safety invariants remain i
 - [gitoutbox-safety](.agents/skills/gitoutbox-safety/SKILL.md) — exact staging, renames, recovery, timeouts, redaction
 - [gitoutbox-rust](.agents/skills/gitoutbox-rust/SKILL.md) — Rust/Tokio/Tauri/clippy conventions
 - [gitoutbox-frontend](.agents/skills/gitoutbox-frontend/SKILL.md) — React/TS/IPC/a11y conventions
+- [gitoutbox-design](.agents/skills/gitoutbox-design/SKILL.md) — Phase 3J design system, themes, contrast, motion
 - [gitoutbox-database](.agents/skills/gitoutbox-database/SKILL.md) — SQLite schema, locks, migrations, backups
 - [gitoutbox-testing](.agents/skills/gitoutbox-testing/SKILL.md) — unit, disposable repo, component, E2E strategy
 - [gitoutbox-review](.agents/skills/gitoutbox-review/SKILL.md) — evidence-based PR/diff review checklist

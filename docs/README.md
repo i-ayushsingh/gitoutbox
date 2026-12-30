@@ -11,6 +11,12 @@ Central navigation hub for product direction, architecture, engineering, safety,
 - [Public Roadmap](../ROADMAP.md) — concise public overview
 - [Changelog](../CHANGELOG.md) — release history
 
+## Design System (Phase 3J — Target Spec)
+- [Design System](design/README.md) — brand, semantic color tokens, type, icons, geometry
+- [Themes Reference](design/themes.json) · [Measured Contrast](design/contrast.md)
+- [Screens & Journeys](design/screens.md) · [Components & Motion](design/interaction.md)
+- [Phase 4 Verification](design/verification.md)
+
 ## Architecture & Core Systems
 - [Architecture](architecture.md) — layers, workspace layout, IPC, SQLite schema, diagram
 - [Git Safety Contract](git-safety.md) — invariants, fingerprints, exact staging, preflights
