@@ -22,7 +22,15 @@ import {
   RotateCcw,
   Trash2,
   Terminal,
+  Palette,
 } from "lucide-react";
+import {
+  type DensityMode,
+  type MotionPreference,
+  type TextScale,
+  type ThemeChoice,
+  useAppearance,
+} from "../design-system/themes/themeEngine";
 import {
   api,
   type AppPreferences,
@@ -34,6 +42,7 @@ import { Button, Mono } from "./ui";
 
 export type SettingsTab =
   | "general"
+  | "appearance"
   | "git"
   | "scheduler"
   | "execution"
@@ -44,6 +53,7 @@ export type SettingsTab =
 
 const TABS: { id: SettingsTab; label: string; icon: typeof Sliders }[] = [
   { id: "general", label: "General", icon: Sliders },
+  { id: "appearance", label: "Appearance", icon: Palette },
   { id: "git", label: "Git", icon: GitBranch },
   { id: "scheduler", label: "Scheduler", icon: CalendarClock },
   { id: "execution", label: "Execution", icon: Zap },
@@ -51,6 +61,36 @@ const TABS: { id: SettingsTab; label: string; icon: typeof Sliders }[] = [
   { id: "updates", label: "Updates", icon: RefreshCw },
   { id: "advanced", label: "Advanced", icon: SlidersHorizontal },
   { id: "about", label: "About", icon: Info },
+];
+
+const THEME_OPTIONS: { value: ThemeChoice; label: string; desc: string }[] = [
+  {
+    value: "graphite",
+    label: "Graphite Dark",
+    desc: "Balanced low-glare dark workspace (default)",
+  },
+  { value: "oled", label: "OLED Black", desc: "True black canvas for OLED displays" },
+  { value: "light", label: "Light", desc: "Crisp daylight workspace" },
+  { value: "system", label: "System", desc: "Matches Windows light or dark mode" },
+];
+
+const DENSITY_OPTIONS: { value: DensityMode; label: string; desc: string }[] = [
+  { value: "comfortable", label: "Comfortable", desc: "Standard spacing and row heights" },
+  { value: "compact", label: "Compact", desc: "Higher density for large queues" },
+];
+
+const MOTION_OPTIONS: { value: MotionPreference; label: string }[] = [
+  { value: "system", label: "System" },
+  { value: "full", label: "Full" },
+  { value: "reduced", label: "Reduced" },
+  { value: "off", label: "Off" },
+];
+
+const TEXT_SCALE_OPTIONS: { value: TextScale; label: string }[] = [
+  { value: "90", label: "90%" },
+  { value: "100", label: "100%" },
+  { value: "110", label: "110%" },
+  { value: "125", label: "125%" },
 ];
 
 const EXECUTION_MODES = [
@@ -77,6 +117,8 @@ export function SettingsView({
   onDelete?: unknown;
   onReplayOnboarding?: () => void;
 }) {
+  const { theme, density, motion, textScale, setTheme, setDensity, setMotion, setTextScale } =
+    useAppearance();
   const [activeTab, setActiveTab] = useState<SettingsTab>("general");
   const [executionMode, setExecutionMode] = useState("commit_only");
   const [modeLoading, setModeLoading] = useState(true);
@@ -440,6 +482,7 @@ export function SettingsView({
           {TABS.map(({ id, label, icon: Icon }) => (
             <button
               key={id}
+              type="button"
               onClick={() => setActiveTab(id)}
               className={`flex items-center gap-2.5 rounded-[var(--radius-control)] px-3 py-1.5 text-left text-xs transition-colors cursor-pointer ${
                 activeTab === id
@@ -515,6 +558,119 @@ export function SettingsView({
                 </Row>
               </Section>
             )}
+          </div>
+        )}
+
+        {/* Appearance */}
+        {activeTab === "appearance" && (
+          <div className="max-w-xl animate-fadeIn">
+            <Header
+              title="Appearance"
+              desc="Customize theme, layout density, motion preference, and text scaling."
+            />
+
+            <Section title="Theme">
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 py-1">
+                {THEME_OPTIONS.map((opt) => {
+                  const selected = theme === opt.value;
+                  return (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      aria-pressed={selected}
+                      onClick={() => setTheme(opt.value)}
+                      className={`flex flex-col items-start rounded-[var(--radius-control)] border p-3 text-left transition-colors duration-[var(--duration-100)] cursor-pointer ${
+                        selected
+                          ? "border-[var(--color-brand)] bg-[var(--color-selected)]"
+                          : "border-[var(--color-border)] bg-[var(--color-canvas)] hover:bg-[var(--color-hover)]"
+                      }`}
+                    >
+                      <span className="text-[13px] font-medium text-[var(--color-text)]">
+                        {opt.label}
+                      </span>
+                      <span className="mt-0.5 text-[11px] leading-4 text-[var(--color-secondary)]">
+                        {opt.desc}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </Section>
+
+            <Section title="Density">
+              <div className="flex gap-2 py-1">
+                {DENSITY_OPTIONS.map((opt) => {
+                  const selected = density === opt.value;
+                  return (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      aria-pressed={selected}
+                      onClick={() => setDensity(opt.value)}
+                      className={`flex-1 rounded-[var(--radius-control)] border px-3 py-2 text-left transition-colors duration-[var(--duration-100)] cursor-pointer ${
+                        selected
+                          ? "border-[var(--color-brand)] bg-[var(--color-selected)]"
+                          : "border-[var(--color-border)] bg-[var(--color-canvas)] hover:bg-[var(--color-hover)]"
+                      }`}
+                    >
+                      <div className="text-[13px] font-medium text-[var(--color-text)]">
+                        {opt.label}
+                      </div>
+                      <div className="mt-0.5 text-[11px] text-[var(--color-secondary)]">
+                        {opt.desc}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </Section>
+
+            <Section title="Motion & Text Scale">
+              <Row
+                title="Motion preference"
+                desc="Controls UI transitions. System follows Windows reduced-motion settings."
+              >
+                <div className="inline-flex rounded-[var(--radius-control)] border border-[var(--color-border)] bg-[var(--color-canvas)] p-0.5">
+                  {MOTION_OPTIONS.map((opt) => (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      aria-pressed={motion === opt.value}
+                      onClick={() => setMotion(opt.value)}
+                      className={`rounded-[var(--radius-indicator)] px-2.5 py-1 text-[12px] font-medium transition-colors cursor-pointer ${
+                        motion === opt.value
+                          ? "bg-[var(--color-selected)] text-[var(--color-text)]"
+                          : "text-[var(--color-secondary)] hover:text-[var(--color-text)]"
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              </Row>
+              <Row
+                title="Text scale"
+                desc="Scales interface typography relative to the default 100% size."
+              >
+                <div className="inline-flex rounded-[var(--radius-control)] border border-[var(--color-border)] bg-[var(--color-canvas)] p-0.5 tabular-nums">
+                  {TEXT_SCALE_OPTIONS.map((opt) => (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      aria-pressed={textScale === opt.value}
+                      onClick={() => setTextScale(opt.value)}
+                      className={`rounded-[var(--radius-indicator)] px-2.5 py-1 text-[12px] font-medium transition-colors cursor-pointer ${
+                        textScale === opt.value
+                          ? "bg-[var(--color-selected)] text-[var(--color-text)]"
+                          : "text-[var(--color-secondary)] hover:text-[var(--color-text)]"
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              </Row>
+            </Section>
           </div>
         )}
 

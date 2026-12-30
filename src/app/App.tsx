@@ -1,28 +1,46 @@
-import { useCallback, useEffect, useState, useRef } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
-import {
-  CalendarClock,
-  ListChecks,
-  ScrollText,
-  Settings as SettingsIcon,
-  FolderGit2,
-  AlertTriangle,
-  Info,
-  FileText,
-  Plus,
-} from "lucide-react";
-import { api, type Repository, type QueueItem, type Template } from "../lib/ipc";
-import { switchRepo } from "../lib/selection";
-import { LeftRail, type GlobalView } from "../components/LeftRail";
+import { AlertTriangle, Info, Menu, X } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { PanelImperativeHandle } from "react-resizable-panels";
+import { ActivityView } from "../components/ActivityView";
 import { GitCheckScreen } from "../components/GitCheckScreen";
+import { type GlobalView, LeftRail, type RepoBadgeCounts } from "../components/layout/LeftRail";
+import { type OutboxFilter, OutboxView } from "../components/layout/OutboxView";
+import { StatusBar } from "../components/layout/StatusBar";
+import { useShellShortcuts } from "../components/layout/useShellShortcuts";
 import { RepoView } from "../components/RepoView";
 import { SettingsView } from "../components/SettingsView";
 import { TemplatesView } from "../components/TemplatesView";
-import { ActivityView } from "../components/ActivityView";
-import { EmptyState, Button } from "../components/ui";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+  Dialog,
+  DialogContent,
+  DialogTitle,
+  IconButton,
+  ResizableGroup,
+  ResizableHandle,
+  ResizablePanel,
+} from "../components/ui";
+import { BrandMark } from "../design-system/icons/BrandMark";
+import { api, type QueueItem, type Repository, type Template } from "../lib/ipc";
+import { switchRepo } from "../lib/selection";
 
 const ONBOARDED_KEY = "gitoutbox.onboarded";
 const LAST_VIEW_KEY = "gitoutbox.last_view";
+const SIDEBAR_COLLAPSED_KEY = "gitoutbox.sidebar_collapsed";
+const SIDEBAR_WIDTH_KEY = "gitoutbox.sidebar_width";
+
+const SIDEBAR_DEFAULT_PX = 232;
+const SIDEBAR_MIN_PX = 192;
+const SIDEBAR_MAX_PX = 320;
+const SIDEBAR_COLLAPSED_PX = 52;
 
 type View = GlobalView | "repo";
 
@@ -34,34 +52,74 @@ function getTodayRange(): { from: number; to: number } {
   return { from: Math.floor(start.getTime() / 1000), to: Math.floor(end.getTime() / 1000) };
 }
 
-function getInitialView(): { view: View; repoId: number | null } {
+function getInitialView(): { view: View; repoId: number | null; outboxFilter: OutboxFilter } {
   try {
     const raw = localStorage.getItem(LAST_VIEW_KEY);
     if (raw) {
       const parsed = JSON.parse(raw);
-      if (parsed.view) {
-        return {
-          view: parsed.view as View,
-          repoId: typeof parsed.repoId === "number" ? parsed.repoId : null,
-        };
+      const repoId = typeof parsed.repoId === "number" ? parsed.repoId : null;
+      if (parsed.view === "today") return { view: "outbox", repoId, outboxFilter: "today" };
+      if (parsed.view === "queues") return { view: "outbox", repoId, outboxFilter: "all" };
+      if (
+        parsed.view === "outbox" ||
+        parsed.view === "activity" ||
+        parsed.view === "templates" ||
+        parsed.view === "settings" ||
+        parsed.view === "repo"
+      ) {
+        const filter: OutboxFilter =
+          parsed.outboxFilter === "today" ||
+          parsed.outboxFilter === "upcoming" ||
+          parsed.outboxFilter === "attention"
+            ? parsed.outboxFilter
+            : "all";
+        return { view: parsed.view, repoId, outboxFilter: filter };
       }
     }
   } catch {}
-  return { view: "today", repoId: null };
+  return { view: "outbox", repoId: null, outboxFilter: "all" };
+}
+
+function readStoredSidebarWidth(): number {
+  try {
+    const n = Number(localStorage.getItem(SIDEBAR_WIDTH_KEY));
+    if (Number.isFinite(n) && n >= SIDEBAR_MIN_PX && n <= SIDEBAR_MAX_PX) {
+      return Math.round(n);
+    }
+  } catch {}
+  return SIDEBAR_DEFAULT_PX;
+}
+
+function readStoredCollapsed(): boolean {
+  try {
+    return localStorage.getItem(SIDEBAR_COLLAPSED_KEY) === "1";
+  } catch {}
+  return false;
 }
 
 export default function App() {
-  const [onboarded, setOnboarded] = useState(() => localStorage.getItem(ONBOARDED_KEY) === "1");
-  const initial = getInitialView();
+  const [onboarded, setOnboarded] = useState(() => {
+    try {
+      return localStorage.getItem(ONBOARDED_KEY) === "1";
+    } catch {
+      return false;
+    }
+  });
+  const initial = useMemo(() => getInitialView(), []);
   const [repositories, setRepositories] = useState<Repository[]>([]);
   const [view, setView] = useState<View>(initial.view);
+  const [outboxFilter, setOutboxFilter] = useState<OutboxFilter>(initial.outboxFilter);
   const [repoId, setRepoId] = useState<number | null>(initial.repoId);
+  const [activeBranch, setActiveBranch] = useState<string | null>(null);
   const [queueItems, setQueueItems] = useState<QueueItem[]>([]);
   const [templates, setTemplates] = useState<Template[]>([]);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [addError, setAddError] = useState<string | null>(null);
   const [addNotice, setAddNotice] = useState<string | null>(null);
   const noticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const repoSearchInputRef = useRef<HTMLInputElement | null>(null);
+  const sidebarPanelRef = useRef<PanelImperativeHandle | null>(null);
+
   const [repoToRemove, setRepoToRemove] = useState<{
     id: number;
     name: string;
@@ -69,18 +127,77 @@ export default function App() {
     scheduledCount: number;
   } | null>(null);
 
-  // Today / All Queues state
+  // Responsive sidebar state
+  const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => readStoredCollapsed());
+  const [sidebarWidth, setSidebarWidth] = useState<number>(() => readStoredSidebarWidth());
+  const [isNarrow, setIsNarrow] = useState<boolean>(() =>
+    typeof window !== "undefined" ? window.innerWidth < 900 : false,
+  );
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
+
+  // Scheduler + Outbox state
+  const [schedulerPaused, setSchedulerPaused] = useState(false);
+  const [schedulerBusy, setSchedulerBusy] = useState(false);
   const [todayItems, setTodayItems] = useState<QueueItem[]>([]);
   const [allScheduledItems, setAllScheduledItems] = useState<QueueItem[]>([]);
-  const [bannerDismissed, setBannerDismissed] = useState(false);
-  const pausedCount = allScheduledItems.filter((i) => i.status === "Paused").length;
+  const [outboxLoading, setOutboxLoading] = useState(true);
+  const [outboxError, setOutboxError] = useState<string | null>(null);
+
+  const pausedCount = useMemo(
+    () => allScheduledItems.filter((i) => i.status === "Paused" || i.status === "Failed").length,
+    [allScheduledItems],
+  );
+  const pendingCount = useMemo(
+    () => allScheduledItems.filter((i) => i.status === "Scheduled").length,
+    [allScheduledItems],
+  );
+  const nextScheduledTime = useMemo(() => {
+    const next = allScheduledItems
+      .filter((i) => i.status === "Scheduled" && i.scheduled_time != null)
+      .sort((a, b) => (a.scheduled_time ?? 0) - (b.scheduled_time ?? 0))[0];
+    return next?.scheduled_time ?? null;
+  }, [allScheduledItems]);
+
+  const repoCounts = useMemo(() => {
+    const map = new Map<number, RepoBadgeCounts>();
+    for (const item of allScheduledItems) {
+      const current = map.get(item.repository_id) ?? { pending: 0, attention: 0 };
+      if (item.status === "Paused" || item.status === "Failed") current.attention += 1;
+      else if (item.status === "Scheduled") current.pending += 1;
+      map.set(item.repository_id, current);
+    }
+    return map;
+  }, [allScheduledItems]);
+
+  // Responsive breakpoint listener (< 900px overlay nav, 900–1099px compact rail)
+  useEffect(() => {
+    const onResize = () => {
+      const w = window.innerWidth;
+      setIsNarrow(w < 900);
+      if (w >= 900) setMobileNavOpen(false);
+    };
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
+
+  // Sync imperative panel collapse/expand with state
+  useEffect(() => {
+    const panel = sidebarPanelRef.current;
+    if (!panel) return;
+    if (sidebarCollapsed && !panel.isCollapsed()) {
+      panel.collapse();
+    } else if (!sidebarCollapsed && panel.isCollapsed()) {
+      panel.expand();
+    }
+  }, [sidebarCollapsed]);
 
   // Persist last opened page / view
   useEffect(() => {
-    if (onboarded) {
-      localStorage.setItem(LAST_VIEW_KEY, JSON.stringify({ view, repoId }));
-    }
-  }, [onboarded, view, repoId]);
+    if (!onboarded) return;
+    try {
+      localStorage.setItem(LAST_VIEW_KEY, JSON.stringify({ view, repoId, outboxFilter }));
+    } catch {}
+  }, [onboarded, view, repoId, outboxFilter]);
 
   // Auto-dismiss transient notices after 6 seconds.
   useEffect(() => {
@@ -111,10 +228,10 @@ export default function App() {
       .listRepositories()
       .then((repos) => {
         setRepositories(repos);
-        // If restoring a repo view but repoId no longer exists, fall back to "today"
         if (repoId != null && !repos.some((r) => r.id === repoId)) {
           setRepoId(null);
-          setView("today");
+          setActiveBranch(null);
+          setView("outbox");
         }
       })
       .catch(() => setRepositories([]));
@@ -136,10 +253,25 @@ export default function App() {
   }, []);
 
   const loadAllScheduledItems = useCallback(() => {
+    setOutboxLoading(true);
+    setOutboxError(null);
     api
       .listAllScheduledItems()
-      .then(setAllScheduledItems)
-      .catch(() => setAllScheduledItems([]));
+      .then((items) => {
+        setAllScheduledItems(items);
+        setOutboxLoading(false);
+      })
+      .catch((e) => {
+        setOutboxError(String(e));
+        setOutboxLoading(false);
+      });
+  }, []);
+
+  const refreshSchedulerPaused = useCallback(() => {
+    api
+      .getSchedulerPaused()
+      .then(setSchedulerPaused)
+      .catch(() => {});
   }, []);
 
   useEffect(() => {
@@ -149,37 +281,111 @@ export default function App() {
         refreshTemplates();
         loadTodayItems();
         loadAllScheduledItems();
+        refreshSchedulerPaused();
       }, 0);
       return () => clearTimeout(id);
     }
-  }, [onboarded, refreshRepos, refreshTemplates, loadTodayItems, loadAllScheduledItems]);
+  }, [
+    onboarded,
+    refreshRepos,
+    refreshTemplates,
+    loadTodayItems,
+    loadAllScheduledItems,
+    refreshSchedulerPaused,
+  ]);
 
   const completeOnboarding = () => {
-    localStorage.setItem(ONBOARDED_KEY, "1");
+    try {
+      localStorage.setItem(ONBOARDED_KEY, "1");
+    } catch {}
     setOnboarded(true);
     refreshRepos();
   };
 
   const handleReplayOnboarding = () => {
-    localStorage.removeItem(ONBOARDED_KEY);
+    try {
+      localStorage.removeItem(ONBOARDED_KEY);
+    } catch {}
     setOnboarded(false);
   };
+
+  const toggleSidebar = useCallback(() => {
+    if (isNarrow) {
+      setMobileNavOpen((prev) => !prev);
+      return;
+    }
+    setSidebarCollapsed((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem(SIDEBAR_COLLAPSED_KEY, next ? "1" : "0");
+      } catch {}
+      return next;
+    });
+  }, [isNarrow]);
+
+  const selectGlobalView = useCallback((v: GlobalView) => {
+    setView(v);
+    setMobileNavOpen(false);
+  }, []);
 
   const switchToRepo = useCallback(
     (id: number) => {
       setSelected((prev) => switchRepo({ repoId, selected: prev }, id).selected);
+      if (repoId !== id) setActiveBranch(null);
       setRepoId(id);
       setView("repo");
+      setMobileNavOpen(false);
     },
     [repoId],
   );
 
   const handleReviewPaused = useCallback(() => {
-    const firstPaused = allScheduledItems.find((i) => i.status === "Paused");
+    const firstPaused = allScheduledItems.find(
+      (i) => i.status === "Paused" || i.status === "Failed",
+    );
     if (firstPaused) {
       switchToRepo(firstPaused.repository_id);
     }
   }, [allScheduledItems, switchToRepo]);
+
+  const handleToggleScheduler = useCallback(async () => {
+    setSchedulerBusy(true);
+    const next = !schedulerPaused;
+    setSchedulerPaused(next);
+    try {
+      const confirmed = await api.setSchedulerPaused(next);
+      setSchedulerPaused(confirmed);
+    } catch (e) {
+      setSchedulerPaused(!next);
+      setAddError(String(e));
+    } finally {
+      setSchedulerBusy(false);
+    }
+  }, [schedulerPaused]);
+
+  const focusContextualSearch = useCallback(() => {
+    const contextual = document.querySelector<HTMLInputElement>('[data-search-input="true"]');
+    if (contextual) {
+      contextual.focus();
+      contextual.select();
+      return;
+    }
+    if (sidebarCollapsed && !isNarrow) {
+      setSidebarCollapsed(false);
+      setTimeout(() => repoSearchInputRef.current?.focus(), 60);
+    } else {
+      repoSearchInputRef.current?.focus();
+    }
+  }, [sidebarCollapsed, isNarrow]);
+
+  useShellShortcuts({
+    onToggleSidebar: toggleSidebar,
+    onOpenSettings: () => selectGlobalView("settings"),
+    onSelectOutbox: () => selectGlobalView("outbox"),
+    onSelectActivity: () => selectGlobalView("activity"),
+    onSelectTemplates: () => selectGlobalView("templates"),
+    onFocusSearch: focusContextualSearch,
+  });
 
   const addRepository = useCallback(async () => {
     setAddError(null);
@@ -207,8 +413,10 @@ export default function App() {
       if (repoId === id) {
         loadQueueItems();
       }
+      loadTodayItems();
+      loadAllScheduledItems();
     },
-    [repoId, loadQueueItems],
+    [repoId, loadQueueItems, loadTodayItems, loadAllScheduledItems],
   );
 
   const handleOpenInExplorer = useCallback(async (path: string) => {
@@ -235,7 +443,8 @@ export default function App() {
       await api.removeRepository(repoToRemove.id);
       if (repoId === repoToRemove.id) {
         setRepoId(null);
-        setView("today");
+        setActiveBranch(null);
+        setView("outbox");
         setSelected(new Set());
       }
       refreshRepos();
@@ -249,7 +458,7 @@ export default function App() {
 
   if (!onboarded) {
     return (
-      <div className="h-screen bg-[var(--color-bg)]">
+      <div className="h-screen bg-[var(--color-canvas)]">
         <GitCheckScreen onContinue={completeOnboarding} />
       </div>
     );
@@ -257,379 +466,239 @@ export default function App() {
 
   const activeRepo = repoId != null ? (repositories.find((r) => r.id === repoId) ?? null) : null;
 
-  return (
-    <div className="flex h-screen bg-[var(--color-bg)]">
-      <LeftRail
-        view={view}
-        repoId={repoId}
-        repositories={repositories}
-        onSelectView={(v) => setView(v)}
-        onSelectRepo={switchToRepo}
-        onAddRepo={addRepository}
-        onRefreshRepo={handleRefreshRepo}
-        onOpenInExplorer={handleOpenInExplorer}
-        onRemoveRepo={handleRemoveRepoInit}
-      />
-      <main className="flex min-w-0 flex-1 flex-col">
-        {pausedCount > 0 && !bannerDismissed && (
-          <div className="flex w-full items-center justify-between border-b border-[var(--color-border)] bg-[color-mix(in_srgb,var(--color-warn)_10%,transparent)] px-4 py-2.5 text-xs text-[var(--color-warn)]">
-            <div className="flex items-center gap-2">
-              <AlertTriangle className="h-4 w-4 shrink-0 text-[var(--color-warn)]" />
-              <div>
-                <span className="font-semibold">GitOutbox needs your attention. </span>
-                <span>
-                  {pausedCount} scheduled commit{pausedCount === 1 ? "" : "s"} require
-                  {pausedCount === 1 ? "s" : ""} recovery.
-                </span>
-              </div>
-            </div>
-            <div className="flex items-center gap-2">
-              <Button variant="primary" onClick={handleReviewPaused}>
-                Review
-              </Button>
-              <button
-                onClick={() => setBannerDismissed(true)}
-                className="rounded-[var(--radius-control)] px-2 py-1 text-[var(--color-muted)] hover:text-[var(--color-text)] font-medium cursor-pointer"
-              >
-                Dismiss
-              </button>
-            </div>
-          </div>
-        )}
-        {addError && (
-          <button
-            onClick={() => setAddError(null)}
-            className="flex w-full items-center gap-2 border-b border-[var(--color-border)] bg-[color-mix(in_srgb,var(--color-danger)_10%,transparent)] px-4 py-2 text-xs text-[var(--color-danger)] hover:bg-[color-mix(in_srgb,var(--color-danger)_15%,transparent)] text-left"
-          >
-            <AlertTriangle className="h-4 w-4 shrink-0" />{" "}
-            <span className="flex-1">{addError}</span>
-            <span className="text-[10px] opacity-60 uppercase tracking-wider">Dismiss</span>
-          </button>
-        )}
-        {addNotice && (
-          <button
-            onClick={() => setAddNotice(null)}
-            className="flex w-full items-center gap-2 border-b border-[var(--color-border)] bg-[color-mix(in_srgb,var(--color-accent)_10%,transparent)] px-4 py-2 text-xs text-[var(--color-accent)] hover:bg-[color-mix(in_srgb,var(--color-accent)_15%,transparent)]"
-          >
-            <Info className="h-4 w-4" /> {addNotice}
-          </button>
-        )}
-        <div className="min-h-0 flex-1">
-          {view === "repo" && activeRepo ? (
-            <RepoView
-              key={activeRepo.id}
-              repo={activeRepo}
-              queueItems={queueItems}
-              selected={selected}
-              onSelectionChange={setSelected}
-              onQueueChanged={() => {
-                loadQueueItems();
-                loadTodayItems();
-                loadAllScheduledItems();
-              }}
-              templates={templates}
-            />
-          ) : view === "settings" ? (
-            <SettingsView onReplayOnboarding={handleReplayOnboarding} />
-          ) : view === "templates" ? (
-            <TemplatesView
-              templates={templates}
-              onRefresh={refreshTemplates}
-              onCreate={async (name, template) => {
-                await api.createTemplate(name, template);
-              }}
-              onUpdate={async (name, template) => {
-                await api.updateTemplate(name, template);
-              }}
-              onDuplicate={async (sourceName) => {
-                await api.duplicateTemplate(sourceName);
-              }}
-              onDelete={async (name) => {
-                await api.deleteTemplate(name);
-              }}
-            />
-          ) : view === "today" ? (
-            <TodayView items={todayItems} repositories={repositories} onAddRepo={addRepository} />
-          ) : view === "queues" ? (
-            <AllQueuesView
-              items={allScheduledItems}
-              repositories={repositories}
-              onAddRepo={addRepository}
-            />
-          ) : view === "activity" ? (
-            <ActivityView />
-          ) : (
-            <Placeholder view={view} onAddRepo={addRepository} hasRepos={repositories.length > 0} />
-          )}
-        </div>
-      </main>
+  const railNode = (collapsed: boolean, onToggle?: () => void) => (
+    <LeftRail
+      view={view}
+      repoId={repoId}
+      repositories={repositories}
+      collapsed={collapsed}
+      onToggleCollapse={onToggle}
+      outboxPendingCount={pendingCount}
+      outboxAttentionCount={pausedCount}
+      repoCounts={repoCounts}
+      repoSearchInputRef={repoSearchInputRef}
+      onSelectView={selectGlobalView}
+      onSelectRepo={switchToRepo}
+      onAddRepo={addRepository}
+      onRefreshRepo={handleRefreshRepo}
+      onOpenInExplorer={handleOpenInExplorer}
+      onRemoveRepo={handleRemoveRepoInit}
+    />
+  );
 
-      {/* Repository removal confirmation dialog */}
-      {repoToRemove && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4"
-          onClick={() => setRepoToRemove(null)}
-        >
-          <div
-            className="w-full max-w-sm rounded-[var(--radius-dialog)] border border-[var(--color-border)] bg-[var(--color-surface)] shadow-xl"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="px-4 py-3">
-              <h3 className="text-sm font-medium">Remove {repoToRemove.name}?</h3>
-              {repoToRemove.draftCount > 0 || repoToRemove.scheduledCount > 0 ? (
-                <p className="mt-2 text-xs text-[var(--color-muted)] font-sans leading-normal">
-                  {repoToRemove.draftCount > 0 &&
-                    `${repoToRemove.draftCount} draft commit${repoToRemove.draftCount === 1 ? "" : "s"}`}
-                  {repoToRemove.draftCount > 0 && repoToRemove.scheduledCount > 0 && " and "}
-                  {repoToRemove.scheduledCount > 0 &&
-                    `${repoToRemove.scheduledCount} scheduled commit${repoToRemove.scheduledCount === 1 ? "" : "s"}`}
-                  {
-                    " will also be removed from GitOutbox. Your local repository and Git history will not be changed."
-                  }
-                </p>
-              ) : (
-                <p className="mt-2 text-xs text-[var(--color-muted)] font-sans leading-normal">
-                  The local repository will not be deleted. Only the GitOutbox entry is removed.
-                </p>
-              )}
-            </div>
-            <div className="flex justify-end gap-2 border-t border-[var(--color-border)] px-4 py-3">
-              <Button variant="ghost" onClick={() => setRepoToRemove(null)}>
-                Cancel
-              </Button>
-              <Button variant="primary" onClick={handleRemoveRepoConfirm}>
-                Remove
-              </Button>
-            </div>
+  const mainContent = (
+    <main className="flex h-full min-h-0 min-w-0 flex-1 flex-col bg-[var(--color-workspace)]">
+      {/* Compact mobile nav trigger bar (< 900px) */}
+      {isNarrow && (
+        <div className="flex h-11 shrink-0 items-center justify-between border-b border-[var(--color-border-subtle)] bg-[var(--color-sidebar)] px-3">
+          <div className="flex items-center gap-2.5">
+            <IconButton
+              label="Open navigation"
+              size="icon-sm"
+              onClick={() => setMobileNavOpen(true)}
+            >
+              <Menu aria-hidden="true" strokeWidth={1.75} />
+            </IconButton>
+            <BrandMark size={19} />
           </div>
         </div>
       )}
-    </div>
-  );
-}
 
-function NoReposEmptyState({ onAddRepo }: { onAddRepo: () => void }) {
-  return (
-    <div className="flex h-full flex-col items-center justify-center p-8 text-center select-none">
-      <div className="flex h-16 w-16 items-center justify-center rounded-2xl bg-[var(--color-surface-2)] border border-[var(--color-border)] text-[var(--color-accent)] mb-4 shadow-sm">
-        <FolderGit2 className="h-8 w-8" strokeWidth={1.5} />
+      {addError && (
+        <div
+          role="alert"
+          className="flex w-full shrink-0 items-center gap-2 border-b border-[var(--color-border-subtle)] bg-[color-mix(in_srgb,var(--color-error)_10%,transparent)] px-4 py-2 text-[12px] text-[var(--color-error)]"
+        >
+          <AlertTriangle className="size-4 shrink-0" aria-hidden="true" />
+          <span className="min-w-0 flex-1 break-words">{addError}</span>
+          <IconButton label="Dismiss error" size="icon-sm" onClick={() => setAddError(null)}>
+            <X className="size-3.5" aria-hidden="true" />
+          </IconButton>
+        </div>
+      )}
+
+      {addNotice && (
+        <div
+          role="status"
+          className="flex w-full shrink-0 items-center gap-2 border-b border-[var(--color-border-subtle)] bg-[color-mix(in_srgb,var(--color-brand)_12%,transparent)] px-4 py-2 text-[12px] text-[var(--color-text)]"
+        >
+          <Info className="size-4 shrink-0 text-[var(--color-accent)]" aria-hidden="true" />
+          <span className="min-w-0 flex-1">{addNotice}</span>
+          <IconButton label="Dismiss notice" size="icon-sm" onClick={() => setAddNotice(null)}>
+            <X className="size-3.5" aria-hidden="true" />
+          </IconButton>
+        </div>
+      )}
+
+      <div className="min-h-0 flex-1 overflow-hidden">
+        {view === "repo" && activeRepo ? (
+          <RepoView
+            key={activeRepo.id}
+            repo={activeRepo}
+            queueItems={queueItems}
+            selected={selected}
+            onSelectionChange={setSelected}
+            onBranchChange={setActiveBranch}
+            onQueueChanged={() => {
+              loadQueueItems();
+              loadTodayItems();
+              loadAllScheduledItems();
+            }}
+            templates={templates}
+          />
+        ) : view === "settings" ? (
+          <SettingsView onReplayOnboarding={handleReplayOnboarding} />
+        ) : view === "templates" ? (
+          <TemplatesView
+            templates={templates}
+            onRefresh={refreshTemplates}
+            onCreate={async (name, template) => {
+              await api.createTemplate(name, template);
+            }}
+            onUpdate={async (name, template) => {
+              await api.updateTemplate(name, template);
+            }}
+            onDuplicate={async (sourceName) => {
+              await api.duplicateTemplate(sourceName);
+            }}
+            onDelete={async (name) => {
+              await api.deleteTemplate(name);
+            }}
+          />
+        ) : view === "activity" ? (
+          <ActivityView />
+        ) : (
+          <OutboxView
+            allItems={allScheduledItems}
+            todayItems={todayItems}
+            repositories={repositories}
+            filter={outboxFilter}
+            loading={outboxLoading}
+            error={outboxError}
+            onFilterChange={setOutboxFilter}
+            onAddRepo={addRepository}
+            onOpenRepo={switchToRepo}
+            onRefresh={() => {
+              loadTodayItems();
+              loadAllScheduledItems();
+              refreshSchedulerPaused();
+            }}
+          />
+        )}
       </div>
-      <h2 className="text-lg font-semibold text-[var(--color-text)] mb-2">No repositories yet</h2>
-      <p className="max-w-md text-xs text-[var(--color-muted)] leading-relaxed mb-6">
-        GitOutbox works with any local Git repository.
-        <br />
-        Add your first repository to begin creating draft commits and scheduling them.
-      </p>
-      <Button variant="primary" onClick={onAddRepo} className="px-6 py-2 text-xs font-medium">
-        <Plus className="mr-1.5 h-4 w-4" /> Add Repository
-      </Button>
-    </div>
+    </main>
   );
-}
 
-function TodayView({
-  items,
-  repositories,
-  onAddRepo,
-}: {
-  items: QueueItem[];
-  repositories: Repository[];
-  onAddRepo: () => void;
-}) {
-  if (repositories.length === 0) {
-    return <NoReposEmptyState onAddRepo={onAddRepo} />;
-  }
+  return (
+    <div className="flex h-screen w-screen flex-col overflow-hidden bg-[var(--color-canvas)]">
+      <div className="min-h-0 flex-1 overflow-hidden">
+        {isNarrow ? (
+          mainContent
+        ) : (
+          <ResizableGroup
+            orientation="horizontal"
+            className="h-full w-full"
+            resizeTargetMinimumSize={{ coarse: 12, fine: 6 }}
+            onLayoutChanged={(layout) => {
+              const size = layout.sidebar;
+              if (typeof size === "number" && size >= SIDEBAR_MIN_PX && size <= SIDEBAR_MAX_PX) {
+                setSidebarWidth(Math.round(size));
+                try {
+                  localStorage.setItem(SIDEBAR_WIDTH_KEY, String(Math.round(size)));
+                } catch {}
+              }
+            }}
+          >
+            <ResizablePanel
+              id="sidebar"
+              panelRef={sidebarPanelRef}
+              defaultSize={sidebarCollapsed ? SIDEBAR_COLLAPSED_PX : sidebarWidth}
+              minSize={SIDEBAR_MIN_PX}
+              maxSize={SIDEBAR_MAX_PX}
+              collapsedSize={SIDEBAR_COLLAPSED_PX}
+              collapsible
+              groupResizeBehavior="preserve-pixel-size"
+              onResize={(size) => {
+                const isNowCollapsed = size.inPixels <= SIDEBAR_COLLAPSED_PX + 2;
+                if (isNowCollapsed !== sidebarCollapsed) {
+                  setSidebarCollapsed(isNowCollapsed);
+                  try {
+                    localStorage.setItem(SIDEBAR_COLLAPSED_KEY, isNowCollapsed ? "1" : "0");
+                  } catch {}
+                }
+              }}
+              className="min-h-0 overflow-hidden"
+            >
+              {railNode(sidebarCollapsed, toggleSidebar)}
+            </ResizablePanel>
 
-  if (items.length === 0) {
-    return (
-      <EmptyState
-        icon={CalendarClock}
-        title="Nothing scheduled today"
-        hint="Select a repository, create draft commits, and schedule them."
+            <ResizableHandle
+              aria-label="Resize sidebar"
+              onDoubleClick={() => {
+                setSidebarCollapsed(false);
+                setSidebarWidth(SIDEBAR_DEFAULT_PX);
+                sidebarPanelRef.current?.resize(SIDEBAR_DEFAULT_PX);
+                try {
+                  localStorage.setItem(SIDEBAR_COLLAPSED_KEY, "0");
+                  localStorage.setItem(SIDEBAR_WIDTH_KEY, String(SIDEBAR_DEFAULT_PX));
+                } catch {}
+              }}
+            />
+
+            <ResizablePanel id="workspace" minSize={320} className="min-h-0 overflow-hidden">
+              {mainContent}
+            </ResizablePanel>
+          </ResizableGroup>
+        )}
+      </div>
+
+      <StatusBar
+        schedulerPaused={schedulerPaused}
+        schedulerBusy={schedulerBusy}
+        onToggleScheduler={handleToggleScheduler}
+        activeRepoName={view === "repo" && activeRepo ? activeRepo.name : null}
+        activeBranch={view === "repo" && activeRepo ? activeBranch : null}
+        pendingCount={pendingCount}
+        pausedCount={pausedCount}
+        nextScheduledTime={nextScheduledTime}
+        onReviewPaused={handleReviewPaused}
       />
-    );
-  }
 
-  // Group by hour for a timeline view.
-  const grouped = new Map<string, QueueItem[]>();
-  for (const item of items) {
-    if (!item.scheduled_time) continue;
-    const d = new Date(item.scheduled_time * 1000);
-    const hour = d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-    if (!grouped.has(hour)) grouped.set(hour, []);
-    grouped.get(hour)!.push(item);
-  }
+      {/* Temporary navigation drawer below 900px */}
+      <Dialog open={mobileNavOpen} onOpenChange={setMobileNavOpen}>
+        <DialogContent
+          showClose={false}
+          className="left-0 top-0 h-screen max-h-screen w-[248px] max-w-[85vw] translate-x-0 translate-y-0 rounded-none border-r border-[var(--color-border)] p-0"
+        >
+          <DialogTitle className="sr-only">Navigation menu</DialogTitle>
+          {railNode(false, () => setMobileNavOpen(false))}
+        </DialogContent>
+      </Dialog>
 
-  return (
-    <div className="flex h-full flex-col">
-      <header className="flex items-center gap-3 border-b border-[var(--color-border)] px-4 py-2.5">
-        <CalendarClock className="h-4 w-4 text-[var(--color-muted)]" strokeWidth={1.75} />
-        <span className="text-sm font-medium">Today</span>
-        <span className="ml-auto text-[11px] text-[var(--color-faint)]">
-          {items.length} scheduled
-        </span>
-      </header>
-      <div className="flex-1 overflow-y-auto pb-20">
-        {[...grouped.entries()].map(([time, timeItems]) => (
-          <div key={time}>
-            <div className="sticky top-0 border-b border-[var(--color-border)] bg-[var(--color-surface-2)] px-4 py-1.5 font-[family-name:var(--font-mono)] text-[11px] text-[var(--color-muted)]">
-              {time}
-            </div>
-            {timeItems.map((item) => {
-              const repo = repositories.find((r) => r.id === item.repository_id);
-              return (
-                <div
-                  key={item.id}
-                  className="flex items-start gap-3 border-b border-[var(--color-border)] px-4 py-2"
-                >
-                  <div className="min-w-0 flex-1">
-                    <div className="truncate font-[family-name:var(--font-mono)] text-xs text-[var(--color-text)]">
-                      {item.commit_message || (
-                        <span className="text-[var(--color-faint)]">No message</span>
-                      )}
-                    </div>
-                    <div className="mt-0.5 flex items-center gap-2 text-[10px] text-[var(--color-faint)]">
-                      <FileText className="h-3 w-3" />
-                      {item.files.length} {item.files.length === 1 ? "file" : "files"}
-                      {repo && (
-                        <>
-                          <span className="text-[var(--color-border-strong)]">·</span>
-                          {repo.name}
-                        </>
-                      )}
-                    </div>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        ))}
-      </div>
+      {/* Repository removal confirmation (accessible AlertDialog) */}
+      <AlertDialog
+        open={repoToRemove != null}
+        onOpenChange={(openState) => {
+          if (!openState) setRepoToRemove(null);
+        }}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Remove {repoToRemove?.name}?</AlertDialogTitle>
+            <AlertDialogDescription>
+              {repoToRemove && (repoToRemove.draftCount > 0 || repoToRemove.scheduledCount > 0)
+                ? `${repoToRemove.draftCount > 0 ? `${repoToRemove.draftCount} draft commit${repoToRemove.draftCount === 1 ? "" : "s"}` : ""}${repoToRemove.draftCount > 0 && repoToRemove.scheduledCount > 0 ? " and " : ""}${repoToRemove.scheduledCount > 0 ? `${repoToRemove.scheduledCount} scheduled commit${repoToRemove.scheduledCount === 1 ? "" : "s"}` : ""} will also be removed from GitOutbox. Your local repository and Git history will not be changed.`
+                : "The local repository will not be deleted. Only the GitOutbox entry is removed."}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogAction variant="destructive" onClick={handleRemoveRepoConfirm}>
+              Remove
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </div>
   );
-}
-
-function AllQueuesView({
-  items,
-  repositories,
-  onAddRepo,
-}: {
-  items: QueueItem[];
-  repositories: Repository[];
-  onAddRepo: () => void;
-}) {
-  if (repositories.length === 0) {
-    return <NoReposEmptyState onAddRepo={onAddRepo} />;
-  }
-
-  if (items.length === 0) {
-    return (
-      <EmptyState
-        icon={ListChecks}
-        title="No scheduled items"
-        hint="Schedule draft commits from any repository to see them here."
-      />
-    );
-  }
-
-  // Group by date.
-  const grouped = new Map<string, QueueItem[]>();
-  for (const item of items) {
-    if (!item.scheduled_time) continue;
-    const d = new Date(item.scheduled_time * 1000);
-    const date = d.toLocaleDateString([], { weekday: "long", month: "long", day: "numeric" });
-    if (!grouped.has(date)) grouped.set(date, []);
-    grouped.get(date)!.push(item);
-  }
-
-  return (
-    <div className="flex h-full flex-col">
-      <header className="flex items-center gap-3 border-b border-[var(--color-border)] px-4 py-2.5">
-        <ListChecks className="h-4 w-4 text-[var(--color-muted)]" strokeWidth={1.75} />
-        <span className="text-sm font-medium">All Queues</span>
-        <span className="ml-auto text-[11px] text-[var(--color-faint)]">
-          {items.length} scheduled
-        </span>
-      </header>
-      <div className="flex-1 overflow-y-auto pb-20">
-        {[...grouped.entries()].map(([date, dateItems]) => (
-          <div key={date}>
-            <div className="sticky top-0 border-b border-[var(--color-border)] bg-[var(--color-surface-2)] px-4 py-1.5 text-[11px] font-medium text-[var(--color-muted)]">
-              {date}
-            </div>
-            {dateItems.map((item) => {
-              const time = item.scheduled_time
-                ? new Date(item.scheduled_time * 1000).toLocaleTimeString([], {
-                    hour: "2-digit",
-                    minute: "2-digit",
-                  })
-                : "";
-              const repo = repositories.find((r) => r.id === item.repository_id);
-              return (
-                <div
-                  key={item.id}
-                  className="flex items-start gap-3 border-b border-[var(--color-border)] px-4 py-2"
-                >
-                  <span className="shrink-0 w-14 text-right font-[family-name:var(--font-mono)] text-[10px] text-[var(--color-faint)]">
-                    {time}
-                  </span>
-                  <div className="min-w-0 flex-1">
-                    <div className="truncate font-[family-name:var(--font-mono)] text-xs text-[var(--color-text)]">
-                      {item.commit_message || (
-                        <span className="text-[var(--color-faint)]">No message</span>
-                      )}
-                    </div>
-                    <div className="mt-0.5 flex items-center gap-2 text-[10px] text-[var(--color-faint)]">
-                      <FileText className="h-3 w-3" />
-                      {item.files.length} {item.files.length === 1 ? "file" : "files"}
-                      {repo && (
-                        <>
-                          <span className="text-[var(--color-border-strong)]">·</span>
-                          {repo.name}
-                        </>
-                      )}
-                    </div>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        ))}
-      </div>
-    </div>
-  );
-}
-
-function Placeholder({
-  view,
-  onAddRepo,
-  hasRepos,
-}: {
-  view: View;
-  onAddRepo: () => void;
-  hasRepos: boolean;
-}) {
-  if (!hasRepos && view !== "settings") {
-    return <NoReposEmptyState onAddRepo={onAddRepo} />;
-  }
-
-  const map = {
-    queues: {
-      icon: ListChecks,
-      title: "No queues yet",
-      hint: "Scheduled commit queues will appear here.",
-    },
-    activity: {
-      icon: ScrollText,
-      title: "No activity yet",
-      hint: "Every scheduled operation will be logged here.",
-    },
-    settings: {
-      icon: SettingsIcon,
-      title: "Settings",
-      hint: "Template management and missed-schedule policy.",
-    },
-  } as const;
-  const m = map[view as keyof typeof map] ?? map.settings;
-  return <EmptyState icon={m.icon} title={m.title} hint={m.hint} />;
 }

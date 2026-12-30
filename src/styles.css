@@ -1,31 +1,71 @@
 @import "tailwindcss";
 @source not "../docs";
+@import "./design-system/tokens/themes.css";
 
-/* GitOutbox design tokens — dark-first, near-black, one restrained accent.
-   Prefer borders + surface steps over shadows (desktop-ui skill). */
 @theme {
-  --color-bg: #0e0f12;
-  --color-surface: #16181d;
-  --color-surface-2: #1c1f26;
-  --color-border: #262a33;
-  --color-border-strong: #333844;
-  --color-text: #e6e8ec;
-  --color-muted: #8b909b;
-  --color-faint: #616773;
-  --color-accent: #5e81f4;
-  --color-accent-fg: #ffffff;
-  --color-ok: #4a9d6a;
-  --color-warn: #c7973f;
-  --color-danger: #cf5c5c;
+  --color-canvas: var(--color-canvas);
+  --color-sidebar: var(--color-sidebar);
+  --color-sidebar-secondary: var(--color-sidebar-secondary);
+  --color-workspace: var(--color-workspace);
+  --color-surface: var(--color-surface);
+  --color-elevated: var(--color-elevated);
+  --color-control: var(--color-control);
+  --color-hover: var(--color-hover);
+  --color-active: var(--color-active);
+  --color-border-subtle: var(--color-border-subtle);
+  --color-border: var(--color-border);
+  --color-border-strong: var(--color-border-strong);
+  --color-text: var(--color-text);
+  --color-secondary: var(--color-secondary);
+  --color-tertiary: var(--color-tertiary);
+  --color-disabled: var(--color-disabled);
+  --color-brand: var(--color-brand);
+  --color-action: var(--color-action);
+  --color-action-hover: var(--color-action-hover);
+  --color-action-pressed: var(--color-action-pressed);
+  --color-on-action: var(--color-on-action);
+  --color-accent: var(--color-accent);
+  --color-selected: var(--color-selected);
+  --color-focus: var(--color-focus);
+  --color-success: var(--color-success);
+  --color-warning: var(--color-warning);
+  --color-error: var(--color-error);
+  --color-info: var(--color-info);
+  --color-processing: var(--color-processing);
+  --color-neutral: var(--color-neutral);
+  --color-untracked: var(--color-untracked);
+  --color-conflict: var(--color-conflict);
+  --color-diff-add: var(--color-diff-add);
+  --color-diff-remove: var(--color-diff-remove);
+  --color-word-add: var(--color-word-add);
+  --color-word-remove: var(--color-word-remove);
+  --color-line-number: var(--color-line-number);
+  --color-hunk: var(--color-hunk);
 
-  --radius-control: 6px;
-  --radius-panel: 8px;
-  --radius-dialog: 10px;
+  /* Legacy aliases */
+  --color-bg: var(--color-canvas);
+  --color-surface-2: var(--color-elevated);
+  --color-muted: var(--color-secondary);
+  --color-faint: var(--color-tertiary);
+  --color-accent-fg: var(--color-on-action);
+  --color-ok: var(--color-success);
+  --color-warn: var(--color-warning);
+  --color-danger: var(--color-error);
 
-  --font-sans: "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI",
+  /* Radii */
+  --radius-indicator: 4px;
+  --radius-badge: 6px;
+  --radius-control: 8px;
+  --radius-menu: 10px;
+  --radius-panel: 12px;
+  --radius-inspector: 14px;
+  --radius-dialog: 16px;
+  --radius-overlay: 16px;
+
+  /* Bundled offline variable fonts */
+  --font-sans: "Geist Variable", "Segoe UI Variable", "Segoe UI", ui-sans-serif, system-ui,
     sans-serif;
-  --font-mono: "JetBrains Mono", ui-monospace, "Cascadia Code", "Consolas",
-    monospace;
+  --font-mono: "JetBrains Mono Variable", "Cascadia Mono", "Consolas", ui-monospace, monospace;
 }
 
 html,
@@ -36,41 +76,89 @@ body,
 }
 
 html {
-  color-scheme: dark;
+  font-size: calc(16px * var(--text-scale));
 }
 
 body {
   margin: 0;
-  background: var(--color-bg);
+  background: var(--color-canvas);
   color: var(--color-text);
   font-family: var(--font-sans);
-  font-size: 13px;
-  line-height: 1.45;
+  font-size: 0.875rem; /* 14px at 100% scale */
+  line-height: 1.5;
   -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
 }
 
-/* Visible keyboard focus (spec §27). */
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
 :focus-visible {
-  outline: 2px solid var(--color-accent);
-  outline-offset: 1px;
-  border-radius: 4px;
+  outline: 2px solid var(--color-focus);
+  outline-offset: 2px;
+  border-radius: var(--radius-indicator);
 }
 
 ::selection {
-  background: color-mix(in srgb, var(--color-accent) 35%, transparent);
+  background: color-mix(in srgb, var(--color-brand) 34%, transparent);
+  color: var(--color-text);
 }
 
-/* Restrained scrollbars for a native-adjacent feel. */
 * {
   scrollbar-width: thin;
   scrollbar-color: var(--color-border-strong) transparent;
   overscroll-behavior: none;
 }
 
+/* Layered surface utilities */
+.panel-surface {
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-panel);
+  box-shadow: var(--shadow-panel);
+}
+
+.inspector-surface {
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-inspector);
+  box-shadow: var(--shadow-inspector);
+}
+
+.nav-ambient {
+  background-image: var(--ambient-brand);
+  background-repeat: no-repeat;
+}
+
+.nav-active-pill {
+  background: var(--active-nav-bg);
+  border: 1px solid var(--active-nav-border);
+  box-shadow: var(--surface-highlight);
+}
+
+/* Contrast fallbacks */
+.text-tertiary-on-active {
+  color: var(--color-tertiary-on-active);
+}
+.text-tertiary-on-selected {
+  color: var(--color-tertiary-on-selected);
+}
+.text-warning-on-active {
+  color: var(--color-warning-on-active);
+}
+.text-line-num-add {
+  color: var(--color-line-number-diff-add);
+}
+.text-line-num-remove {
+  color: var(--color-line-number-diff-remove);
+}
+
+/* Restrained motion keyframes */
 @keyframes fadeIn {
   from {
     opacity: 0;
-    transform: translateY(2px);
+    transform: translateY(3px);
   }
   to {
     opacity: 1;
@@ -78,7 +166,82 @@ body {
   }
 }
 
-.animate-fadeIn {
-  animation: fadeIn 0.15s ease-out forwards;
+@keyframes menuEnter {
+  from {
+    opacity: 0;
+    transform: translateY(3px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
 }
 
+@keyframes dialogEnter {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes inspectorEnter {
+  from {
+    opacity: 0;
+    transform: translateX(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes overlayFade {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.animate-fadeIn {
+  animation: fadeIn var(--duration-160) var(--ease-enter) forwards;
+}
+
+.animate-menuEnter {
+  animation: menuEnter var(--duration-160) var(--ease-enter) forwards;
+}
+
+.animate-dialogEnter {
+  animation: dialogEnter var(--duration-200) var(--ease-enter) forwards;
+}
+
+.animate-inspectorEnter {
+  animation: inspectorEnter var(--duration-200) var(--ease-enter) forwards;
+}
+
+.animate-overlayFade {
+  animation: overlayFade var(--duration-140) var(--ease-standard) forwards;
+}
+
+/* Resizable separator visual indicator */
+[data-separator] {
+  position: relative;
+  outline: none;
+}
+
+[data-separator]:hover::after,
+[data-separator][data-separator="hover"]::after,
+[data-separator][data-separator="active"]::after,
+[data-separator]:focus-visible::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: var(--color-focus);
+  opacity: 0.7;
+  border-radius: 999px;
+}
