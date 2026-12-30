@@ -1,31 +1,55 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import { Layers, GitCommitHorizontal, Plus } from "lucide-react";
+import { AlertTriangle, FileCode2, GitBranch, GitCommitHorizontal, Layers } from "lucide-react";
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
+import type { PanelImperativeHandle } from "react-resizable-panels";
 import {
   api,
+  type AssignedFile,
   type Change,
+  type DiffCompareSource,
+  type FileDiff,
   type QueueItem,
   type QueueItemFile,
   type Repository,
   type RepoStatus,
   type Template,
-  type AssignedFile,
 } from "../lib/ipc";
 import { expandTemplateSingle } from "../lib/templates";
-import { ChangesView } from "./ChangesView";
-import { DraftsView } from "./DraftsView";
-import { ComposerDialog, type ComposerTarget } from "./ComposerDialog";
 import { BatchDraftDialog, type BatchDraftTarget } from "./BatchDraftDialog";
+import { ChangesView } from "./ChangesView";
+import { ComposerDialog, type ComposerTarget } from "./ComposerDialog";
+import { DraftsView } from "./DraftsView";
 import { EditDraftDialog } from "./EditDraftDialog";
 import { ScheduleComposer } from "./ScheduleComposer";
-import { Button, EmptyState } from "./ui";
+import { LoadingState, ResizableGroup, ResizableHandle, ResizablePanel } from "./ui";
+
+const DiffViewer = lazy(() =>
+  import("../features/diff-viewer/DiffViewer").then((m) => ({ default: m.DiffViewer })),
+);
+
+const EXPLORER_WIDTH_KEY = "gitoutbox.explorer_width";
+const EXPLORER_DEFAULT_PX = 320;
+const EXPLORER_MIN_PX = 232;
+const EXPLORER_MAX_PX = 460;
 
 type Tab = "changes" | "drafts";
+type NarrowPane = "files" | "diff";
+
+function readStoredExplorerWidth(): number {
+  try {
+    const n = Number(localStorage.getItem(EXPLORER_WIDTH_KEY));
+    if (Number.isFinite(n) && n >= EXPLORER_MIN_PX && n <= EXPLORER_MAX_PX) {
+      return Math.round(n);
+    }
+  } catch {}
+  return EXPLORER_DEFAULT_PX;
+}
 
 export function RepoView({
   repo,
   queueItems,
   selected,
   onSelectionChange,
+  onBranchChange,
   onQueueChanged,
   templates,
 }: {
@@ -33,20 +57,48 @@ export function RepoView({
   queueItems: QueueItem[];
   selected: Set<string>;
   onSelectionChange: (fn: (prev: Set<string>) => Set<string>) => void;
+  onBranchChange?: (branch: string | null) => void;
   onQueueChanged: () => void;
   templates: Template[];
 }) {
   const [tab, setTab] = useState<Tab>("changes");
+  const [narrowPane, setNarrowPane] = useState<NarrowPane>("files");
   const [composer, setComposer] = useState<ComposerTarget | null>(null);
   const [batchDraft, setBatchDraft] = useState<BatchDraftTarget | null>(null);
   const [editDraft, setEditDraft] = useState<QueueItem | null>(null);
   const [scheduleComposer, setScheduleComposer] = useState<QueueItem[] | null>(null);
-  const [saving, setSaving] = useState(false);
 
   const [status, setStatus] = useState<RepoStatus | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [assignedFiles, setAssignedFiles] = useState<Map<string, AssignedFile>>(new Map());
+
+  // Read-only diff preview state (guarded by monotonic request ID to drop stale responses)
+  const [inspectedPath, setInspectedPath] = useState<string | null>(null);
+  const [compareSource, setCompareSource] = useState<DiffCompareSource | undefined>(undefined);
+  const [diff, setDiff] = useState<FileDiff | null>(null);
+  const [diffLoading, setDiffLoading] = useState(false);
+  const [diffError, setDiffError] = useState<string | null>(null);
+  const diffReqRef = useRef(0);
+
+  // Responsive container width measurement for explorer + diff layout
+  const workspaceRef = useRef<HTMLDivElement | null>(null);
+  const explorerPanelRef = useRef<PanelImperativeHandle | null>(null);
+  const [explorerWidth, setExplorerWidth] = useState<number>(() => readStoredExplorerWidth());
+  const [isNarrowWorkspace, setIsNarrowWorkspace] = useState<boolean>(false);
+
+  useEffect(() => {
+    const el = workspaceRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const update = () => {
+      const w = el.getBoundingClientRect().width;
+      if (w > 0) setIsNarrowWorkspace(w < 780);
+    };
+    update();
+    const ro = new ResizeObserver(update);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
 
   const loadStatus = useCallback(() => {
     setLoading(true);
@@ -56,13 +108,25 @@ export function RepoView({
       .then((s) => {
         setStatus(s);
         setLoading(false);
+        const livePaths = new Set(s.changes.map((c) => c.path));
+        // Reconcile draft selection after refresh: drop paths no longer present.
+        onSelectionChange((prev) => {
+          let changed = false;
+          const next = new Set<string>();
+          for (const p of prev) {
+            if (livePaths.has(p)) next.add(p);
+            else changed = true;
+          }
+          return changed ? next : prev;
+        });
+        setInspectedPath((prev) => (prev && livePaths.has(prev) ? prev : null));
       })
       .catch((e) => {
         setError(String(e));
         setStatus(null);
         setLoading(false);
       });
-  }, [repo.path]);
+  }, [repo.path, onSelectionChange]);
 
   const loadAssignedFiles = useCallback(() => {
     api
@@ -78,8 +142,50 @@ export function RepoView({
   useEffect(loadStatus, [loadStatus]);
   useEffect(loadAssignedFiles, [loadAssignedFiles]);
 
-  const autoSwitchedForPausedRef = useRef(false);
+  // Reset diff preview state cleanly when switching repositories.
+  useEffect(() => {
+    diffReqRef.current += 1;
+    setInspectedPath(null);
+    setCompareSource(undefined);
+    setDiff(null);
+    setDiffError(null);
+    setDiffLoading(false);
+  }, []);
 
+  const loadDiff = useCallback(
+    (path: string, src?: DiffCompareSource) => {
+      const reqId = ++diffReqRef.current;
+      setDiffLoading(true);
+      setDiffError(null);
+      api
+        .inspectFileDiff(repo.id, path, src)
+        .then((res) => {
+          if (diffReqRef.current !== reqId) return;
+          setDiff(res);
+          setDiffLoading(false);
+        })
+        .catch((e) => {
+          if (diffReqRef.current !== reqId) return;
+          setDiffError(String(e));
+          setDiff(null);
+          setDiffLoading(false);
+        });
+    },
+    [repo.id],
+  );
+
+  useEffect(() => {
+    if (!inspectedPath) {
+      diffReqRef.current += 1;
+      setDiff(null);
+      setDiffError(null);
+      setDiffLoading(false);
+      return;
+    }
+    loadDiff(inspectedPath, compareSource);
+  }, [inspectedPath, compareSource, loadDiff]);
+
+  const autoSwitchedForPausedRef = useRef(false);
   useEffect(() => {
     if (autoSwitchedForPausedRef.current) return;
     const hasPaused = queueItems.some((i) => i.status === "Paused");
@@ -91,6 +197,10 @@ export function RepoView({
 
   const branch = status?.current_branch ?? null;
   const changes = status?.changes ?? [];
+
+  useEffect(() => {
+    onBranchChange?.(branch);
+  }, [branch, onBranchChange]);
 
   const toggle = (path: string) =>
     onSelectionChange((prev) => {
@@ -124,14 +234,10 @@ export function RepoView({
         change_type: c.change_type,
       }));
 
-  const openCompose = (files: QueueItemFile[], existing: QueueItem | null) => {
-    setComposer({ files, existing });
-  };
-
   const handleComposeOneDraft = () => {
     const available = [...selected].filter((p) => !assignedFiles.has(p));
     if (available.length === 0) return;
-    openCompose(draftFiles(available), null);
+    setComposer({ files: draftFiles(available), existing: null });
   };
 
   const handleBatchOnePerFile = () => {
@@ -141,26 +247,21 @@ export function RepoView({
   };
 
   const saveSingle = async (id: number | null, commitMessage: string, files: QueueItemFile[]) => {
-    setSaving(true);
-    try {
-      if (id == null) {
-        await api.createQueueItem({
-          repository_id: repo.id,
-          target_branch: branch ?? "main",
-          files,
-          title: commitMessage.split("\n")[0],
-          commit_message: commitMessage,
-        });
-      } else {
-        await api.updateQueueItem(id, commitMessage.split("\n")[0], commitMessage);
-      }
-      onQueueChanged();
-      loadStatus();
-      loadAssignedFiles();
-      onSelectionChange(() => new Set());
-    } finally {
-      setSaving(false);
+    if (id == null) {
+      await api.createQueueItem({
+        repository_id: repo.id,
+        target_branch: branch ?? "main",
+        files,
+        title: commitMessage.split("\n")[0],
+        commit_message: commitMessage,
+      });
+    } else {
+      await api.updateQueueItem(id, commitMessage.split("\n")[0], commitMessage);
     }
+    onQueueChanged();
+    loadStatus();
+    loadAssignedFiles();
+    onSelectionChange(() => new Set());
   };
 
   const handleBatchConfirm = async (templateText: string) => {
@@ -188,16 +289,11 @@ export function RepoView({
     files: QueueItemFile[],
   ) => {
     if (!editDraft) return;
-    setSaving(true);
-    try {
-      await api.updateQueueItemFull(editDraft.id, commitMessage, targetBranch, files);
-      onQueueChanged();
-      loadStatus();
-      loadAssignedFiles();
-      setEditDraft(null);
-    } finally {
-      setSaving(false);
-    }
+    await api.updateQueueItemFull(editDraft.id, commitMessage, targetBranch, files);
+    onQueueChanged();
+    loadStatus();
+    loadAssignedFiles();
+    setEditDraft(null);
   };
 
   const handleSelectAssignedDraft = (itemId: number) => {
@@ -211,7 +307,6 @@ export function RepoView({
   const handleScheduleConfirm = async (
     assignments: { item_id: number; scheduled_time: number }[],
   ) => {
-    // Separate Draft items (schedule) from Scheduled items (reschedule).
     const draftIds = new Set(
       (scheduleComposer ?? []).filter((d) => d.status === "Draft").map((d) => d.id),
     );
@@ -230,74 +325,208 @@ export function RepoView({
     setScheduleComposer(null);
   };
 
+  const handleInspectFile = (path: string) => {
+    setCompareSource(undefined);
+    setInspectedPath(path);
+    if (isNarrowWorkspace) setNarrowPane("diff");
+  };
+
+  const explorerNode = (
+    <ChangesView
+      repoName={repo.name}
+      status={status}
+      loading={loading}
+      error={error}
+      onRefresh={() => {
+        loadStatus();
+        loadAssignedFiles();
+        if (inspectedPath) loadDiff(inspectedPath, compareSource);
+      }}
+      selected={selected}
+      onToggle={toggle}
+      onToggleAllVisible={toggleAllVisible}
+      assignedFiles={assignedFiles}
+      onSelectAssignedDraft={handleSelectAssignedDraft}
+      hideRepoIdentity
+      inspectedPath={inspectedPath}
+      onInspectFile={handleInspectFile}
+      onCreateDraft={handleComposeOneDraft}
+      onBatchDraft={handleBatchOnePerFile}
+      onClearSelection={() => onSelectionChange(() => new Set())}
+    />
+  );
+
+  const diffNode = (
+    <Suspense fallback={<LoadingState label="Loading diff viewer…" rows={8} />}>
+      <DiffViewer
+        diff={diff}
+        loading={diffLoading}
+        error={diffError}
+        selectedPath={inspectedPath}
+        compareSource={compareSource}
+        onCompareSourceChange={setCompareSource}
+        onRetry={() => {
+          loadStatus();
+          if (inspectedPath) loadDiff(inspectedPath, compareSource);
+        }}
+      />
+    </Suspense>
+  );
+
   return (
-    <div className="flex h-full min-h-0">
-      <div className="flex min-w-0 flex-1 flex-col">
-        <TabBar tab={tab} setTab={setTab} draftCount={queueItems.length} />
+    <div className="flex h-full min-h-0 flex-col bg-[var(--color-workspace)] p-[var(--workspace-pad)]">
+      {/* Unified Repository Header */}
+      <div className="mb-3 flex shrink-0 flex-wrap items-center justify-between gap-2 px-0.5">
+        <div className="flex min-w-0 items-center gap-2.5">
+          <h1 className="truncate text-[24px] leading-8 font-semibold tracking-[-0.02em] text-[var(--color-text)]">
+            {repo.name}
+          </h1>
+          {branch && (
+            <span className="inline-flex max-w-[200px] shrink-0 items-center gap-1.5 rounded-[var(--radius-badge)] border border-[var(--color-border)] bg-[var(--color-surface)] px-2 py-0.5 font-[family-name:var(--font-mono)] text-[12px] text-[var(--color-secondary)]">
+              <GitBranch className="size-3.5 shrink-0" aria-hidden="true" />
+              <span className="truncate">{branch}</span>
+            </span>
+          )}
+          {status?.operation_in_progress && (
+            <span className="inline-flex items-center gap-1 rounded-[var(--radius-badge)] border border-[color-mix(in_srgb,var(--color-warning)_32%,transparent)] bg-[color-mix(in_srgb,var(--color-warning)_12%,transparent)] px-2 py-0.5 text-[11px] font-medium text-[var(--color-warning)]">
+              <AlertTriangle className="size-3" aria-hidden="true" />
+              {status.operation_in_progress}
+            </span>
+          )}
+        </div>
+
+        <div className="flex items-center gap-2">
+          {tab === "changes" && isNarrowWorkspace && (
+            <div
+              role="tablist"
+              aria-label="Workspace pane"
+              className="inline-flex items-center rounded-[9px] border border-[var(--color-border-subtle)] bg-[var(--color-surface)] p-0.5"
+            >
+              <button
+                type="button"
+                role="tab"
+                aria-selected={narrowPane === "files"}
+                onClick={() => setNarrowPane("files")}
+                className={`inline-flex h-7 items-center gap-1 rounded-[7px] px-2.5 text-[12px] font-medium cursor-pointer ${
+                  narrowPane === "files"
+                    ? "bg-[var(--color-control)] text-[var(--color-text)]"
+                    : "text-[var(--color-secondary)]"
+                }`}
+              >
+                Files
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={narrowPane === "diff"}
+                onClick={() => setNarrowPane("diff")}
+                className={`inline-flex h-7 items-center gap-1 rounded-[7px] px-2.5 text-[12px] font-medium cursor-pointer ${
+                  narrowPane === "diff"
+                    ? "bg-[var(--color-control)] text-[var(--color-text)]"
+                    : "text-[var(--color-secondary)]"
+                }`}
+              >
+                <FileCode2 className="size-3.5" aria-hidden="true" />
+                Diff
+              </button>
+            </div>
+          )}
+
+          <TabBar tab={tab} setTab={setTab} draftCount={queueItems.length} />
+        </div>
+      </div>
+
+      {/* Main Contained Repository Surface */}
+      <div ref={workspaceRef} className="panel-surface flex min-h-0 flex-1 overflow-hidden">
         {tab === "changes" ? (
-          <ChangesView
-            repoName={repo.name}
-            status={status}
-            loading={loading}
-            error={error}
-            onRefresh={() => {
-              loadStatus();
-              loadAssignedFiles();
-            }}
-            selected={selected}
-            onToggle={toggle}
-            onToggleAllVisible={toggleAllVisible}
-            assignedFiles={assignedFiles}
-            onSelectAssignedDraft={handleSelectAssignedDraft}
-          />
+          isNarrowWorkspace ? (
+            <div className="min-h-0 min-w-0 flex-1 overflow-hidden">
+              {narrowPane === "files" ? explorerNode : diffNode}
+            </div>
+          ) : (
+            <ResizableGroup
+              orientation="horizontal"
+              className="h-full w-full"
+              resizeTargetMinimumSize={{ coarse: 12, fine: 6 }}
+              onLayoutChanged={(layout) => {
+                const size = layout.explorer;
+                if (
+                  typeof size === "number" &&
+                  size >= EXPLORER_MIN_PX &&
+                  size <= EXPLORER_MAX_PX
+                ) {
+                  setExplorerWidth(Math.round(size));
+                  try {
+                    localStorage.setItem(EXPLORER_WIDTH_KEY, String(Math.round(size)));
+                  } catch {}
+                }
+              }}
+            >
+              <ResizablePanel
+                id="explorer"
+                panelRef={explorerPanelRef}
+                defaultSize={explorerWidth}
+                minSize={EXPLORER_MIN_PX}
+                maxSize={EXPLORER_MAX_PX}
+                groupResizeBehavior="preserve-pixel-size"
+                className="min-h-0 overflow-hidden"
+              >
+                {explorerNode}
+              </ResizablePanel>
+
+              <ResizableHandle
+                aria-label="Resize file explorer"
+                onDoubleClick={() => {
+                  setExplorerWidth(EXPLORER_DEFAULT_PX);
+                  explorerPanelRef.current?.resize(EXPLORER_DEFAULT_PX);
+                  try {
+                    localStorage.setItem(EXPLORER_WIDTH_KEY, String(EXPLORER_DEFAULT_PX));
+                  } catch {}
+                }}
+              />
+
+              <ResizablePanel id="diff" minSize={280} className="min-h-0 overflow-hidden">
+                {diffNode}
+              </ResizablePanel>
+            </ResizableGroup>
+          )
         ) : (
-          <DraftsView
-            items={queueItems}
-            repoPath={repo.path}
-            onQueueChanged={onQueueChanged}
-            onEdit={(item) => setEditDraft(item)}
-            onRemove={async (id) => {
-              await api.removeQueueItem(id);
-              onQueueChanged();
-              loadStatus();
-              loadAssignedFiles();
-            }}
-            onSchedule={(drafts) => setScheduleComposer(drafts)}
-            onReschedule={(item) => setScheduleComposer([item])}
-            onReturnToDraft={async (id) => {
-              await api.unscheduleItems([id]);
-              onQueueChanged();
-              loadStatus();
-              loadAssignedFiles();
-            }}
-            onRunNow={async (id) => {
-              try {
-                await api.executeItem(id, repo.path);
-              } catch (e) {
-                // Error is surfaced via activity log and item state.
-              }
-              onQueueChanged();
-              loadStatus();
-              loadAssignedFiles();
-            }}
-          />
+          <div className="min-h-0 min-w-0 flex-1 overflow-hidden">
+            <DraftsView
+              items={queueItems}
+              repoPath={repo.path}
+              onQueueChanged={onQueueChanged}
+              onEdit={(item) => setEditDraft(item)}
+              onRemove={async (id) => {
+                await api.removeQueueItem(id);
+                onQueueChanged();
+                loadStatus();
+                loadAssignedFiles();
+              }}
+              onSchedule={(drafts) => setScheduleComposer(drafts)}
+              onReschedule={(item) => setScheduleComposer([item])}
+              onReturnToDraft={async (id) => {
+                await api.unscheduleItems([id]);
+                onQueueChanged();
+                loadStatus();
+                loadAssignedFiles();
+              }}
+              onRunNow={async (id) => {
+                try {
+                  await api.executeItem(id, repo.path);
+                } catch {
+                  // Error is surfaced via activity log and item state.
+                }
+                onQueueChanged();
+                loadStatus();
+                loadAssignedFiles();
+              }}
+            />
+          </div>
         )}
       </div>
 
-      <aside className="flex w-72 shrink-0 flex-col border-l border-[var(--color-border)] bg-[var(--color-surface)]">
-        {selected.size > 0 ? (
-          <SelectionPanel
-            count={selected.size}
-            onBatchOnePerFile={handleBatchOnePerFile}
-            onGroupIntoOne={handleComposeOneDraft}
-            onClear={() => onSelectionChange(() => new Set())}
-          />
-        ) : (
-          <InspectorHelp draftCount={queueItems.length} />
-        )}
-      </aside>
-
-      {/* Single draft composer (one file or grouped) */}
+      {/* Existing Draft Composer & Scheduler Dialogs (Phase 4F redesign deferred) */}
       <ComposerDialog
         open={composer != null}
         target={composer}
@@ -308,7 +537,6 @@ export function RepoView({
         onSave={saveSingle}
       />
 
-      {/* Batch draft dialog (one draft per file) */}
       <BatchDraftDialog
         open={batchDraft != null}
         target={batchDraft}
@@ -319,7 +547,6 @@ export function RepoView({
         onConfirm={handleBatchConfirm}
       />
 
-      {/* Edit draft dialog */}
       <EditDraftDialog
         open={editDraft != null}
         item={editDraft}
@@ -336,15 +563,12 @@ export function RepoView({
         onSave={handleEditSave}
       />
 
-      {/* Schedule Composer */}
       <ScheduleComposer
         open={scheduleComposer != null && scheduleComposer.length > 0}
         drafts={scheduleComposer ?? []}
         onClose={() => setScheduleComposer(null)}
         onConfirm={handleScheduleConfirm}
       />
-
-      {saving && null}
     </div>
   );
 }
@@ -363,98 +587,31 @@ function TabBar({
     { id: "drafts", label: `Drafts${draftCount ? ` (${draftCount})` : ""}`, icon: Layers },
   ];
   return (
-    <div className="flex shrink-0 items-center gap-1 border-b border-[var(--color-border)] px-3 py-1.5 bg-[var(--color-surface)] select-none">
+    <div
+      role="tablist"
+      aria-label="Repository views"
+      className="inline-flex shrink-0 items-center gap-0.5 rounded-[10px] border border-[var(--color-border-subtle)] bg-[var(--color-surface)] p-1 select-none"
+    >
       {tabs.map(({ id, label, icon: Icon }) => (
         <button
           key={id}
+          type="button"
+          role="tab"
+          aria-selected={tab === id}
           onClick={() => setTab(id)}
-          className={`flex items-center gap-1.5 rounded-[var(--radius-control)] px-3 py-1.5 text-xs font-semibold transition-all duration-150 cursor-pointer ${
+          className={`inline-flex h-7 items-center gap-1.5 rounded-[7px] px-3 text-[13px] font-medium transition-[background-color,color,box-shadow] duration-[var(--duration-120)] cursor-pointer ${
             tab === id
-              ? "bg-[var(--color-surface-2)] text-[var(--color-text)] border border-[var(--color-border-strong)] shadow-sm"
-              : "text-[var(--color-muted)] hover:text-[var(--color-text)] hover:bg-[var(--color-surface-2)]"
+              ? "bg-[var(--color-control)] text-[var(--color-text)] shadow-[var(--surface-highlight)]"
+              : "text-[var(--color-secondary)] hover:text-[var(--color-text)]"
           }`}
         >
-          <Icon className={`h-3.5 w-3.5 ${tab === id ? "text-[var(--color-accent)]" : ""}`} />
+          <Icon
+            className={`size-3.5 ${tab === id ? "text-[var(--color-accent)]" : ""}`}
+            aria-hidden="true"
+          />
           {label}
         </button>
       ))}
     </div>
-  );
-}
-
-function SelectionPanel({
-  count,
-  onBatchOnePerFile,
-  onGroupIntoOne,
-  onClear,
-}: {
-  count: number;
-  onBatchOnePerFile: () => void;
-  onGroupIntoOne: () => void;
-  onClear: () => void;
-}) {
-  return (
-    <div className="flex flex-col gap-4 p-5 animate-fadeIn select-none">
-      <div className="flex items-center justify-between border-b border-[var(--color-border)] pb-3">
-        <div>
-          <div className="text-sm font-bold text-[var(--color-text)]">
-            {count} {count === 1 ? "file" : "files"} selected
-          </div>
-          <div className="text-[11px] text-[var(--color-muted)]">
-            Ready for draft commit creation
-          </div>
-        </div>
-        <button
-          onClick={onClear}
-          className="text-xs text-[var(--color-muted)] hover:text-[var(--color-text)] underline cursor-pointer"
-        >
-          Clear
-        </button>
-      </div>
-
-      <div className="flex flex-col gap-2">
-        <Button
-          variant="primary"
-          onClick={onGroupIntoOne}
-          className="w-full justify-center py-2 font-semibold"
-        >
-          <Plus className="h-4 w-4" /> Group into single draft
-        </Button>
-        <Button
-          variant="default"
-          onClick={onBatchOnePerFile}
-          className="w-full justify-center py-2"
-        >
-          <Plus className="h-4 w-4 text-[var(--color-accent)]" /> One draft per file ({count})
-        </Button>
-      </div>
-
-      <div className="rounded-[var(--radius-control)] border border-[var(--color-border)] bg-[var(--color-surface-2)] p-3 text-[11px] leading-relaxed text-[var(--color-muted)]">
-        <p className="font-semibold text-[var(--color-text)] mb-1">How draft commits work:</p>
-        <p>
-          Created drafts stage assigned files only. No files are committed to Git history until
-          scheduled or executed.
-        </p>
-      </div>
-    </div>
-  );
-}
-
-function InspectorHelp({ draftCount }: { draftCount: number }) {
-  if (draftCount > 0) {
-    return (
-      <EmptyState
-        icon={Layers}
-        title={`${draftCount} draft commit${draftCount === 1 ? "" : "s"} ready`}
-        hint="Switch to the Drafts tab above to review, schedule, or edit your commit queue."
-      />
-    );
-  }
-  return (
-    <EmptyState
-      icon={GitCommitHorizontal}
-      title="Select files to draft"
-      hint="Check changes on the left to group files into a single commit draft or create separate commits."
-    />
   );
 }
