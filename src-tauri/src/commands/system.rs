@@ -9,14 +9,7 @@ use tauri::State;
 
 #[tauri::command(rename_all = "snake_case")]
 pub async fn open_app_data_dir(app_handle: tauri::AppHandle) -> AppResult<()> {
-    use tauri::Manager;
-    let dir = app_handle.path().app_data_dir().map_err(|e| {
-        AppError::validation(
-            "PATH_RESOLVE_FAILED",
-            e.to_string(),
-            "Verify application storage permissions.",
-        )
-    })?;
+    let dir = crate::sandbox::resolve_app_data_dir(&app_handle)?;
     #[cfg(target_os = "windows")]
     {
         std::process::Command::new("explorer")
@@ -38,6 +31,54 @@ pub async fn open_app_data_dir(app_handle: tauri::AppHandle) -> AppResult<()> {
             "Explorer is only supported on Windows",
             "Open the directory manually.",
         ))
+    }
+}
+
+/// Opens only explicitly allowlisted HTTPS GitOutbox documentation or release URLs in the system browser.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn open_external_url(url: String) -> AppResult<()> {
+    let clean = crate::validation::validate_external_url(&url)?;
+    #[cfg(target_os = "windows")]
+    {
+        std::process::Command::new("rundll32")
+            .args(["url.dll,FileProtocolHandler", clean])
+            .spawn()
+            .map_err(|e| {
+                AppError::validation(
+                    "OPEN_URL_FAILED",
+                    format!("Failed opening external browser: {e}"),
+                    "Copy and open the link manually in your browser.",
+                )
+            })?;
+        Ok(())
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open")
+            .arg(clean)
+            .spawn()
+            .map_err(|e| {
+                AppError::validation(
+                    "OPEN_URL_FAILED",
+                    format!("Failed opening external browser: {e}"),
+                    "Copy and open the link manually in your browser.",
+                )
+            })?;
+        Ok(())
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        std::process::Command::new("xdg-open")
+            .arg(clean)
+            .spawn()
+            .map_err(|e| {
+                AppError::validation(
+                    "OPEN_URL_FAILED",
+                    format!("Failed opening external browser: {e}"),
+                    "Copy and open the link manually in your browser.",
+                )
+            })?;
+        Ok(())
     }
 }
 

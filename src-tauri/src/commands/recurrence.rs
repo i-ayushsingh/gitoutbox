@@ -40,11 +40,15 @@ fn validate_rule_input(input: &RecurringRuleInput) -> AppResult<()> {
             "Correct the recurring rule configuration and try again.",
         )
     };
+    crate::validation::validate_positive_id("repository_id", input.repository_id)?;
     if input.name.trim().is_empty() {
         return Err(err("Rule name cannot be empty.".to_string()));
     }
-    if input.target_branch.trim().is_empty() {
-        return Err(err("Target branch cannot be empty.".to_string()));
+    crate::validation::validate_branch_name(&input.target_branch)?;
+    if let Some(ref remote) = input.remote_name {
+        if !remote.trim().is_empty() {
+            crate::validation::validate_remote_name(remote)?;
+        }
     }
     let freq = RecurrenceFrequency::parse(&input.frequency).map_err(err)?;
     let _ = parse_local_time(&input.local_time).map_err(err)?;

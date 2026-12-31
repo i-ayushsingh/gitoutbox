@@ -245,7 +245,7 @@ fn bulk_reschedule_enforces_eligibility_noop_and_dependency_ordering() {
     assert!(res
         .skipped
         .iter()
-        .any(|s| s.id == uncertain_id && s.reason.contains("uncertain")));
+        .any(|s| s.id == uncertain_id && s.reason.contains("Needs remote check")));
 
     // No-op check: rescheduling s1 to its current time skips it cleanly.
     let noop = db

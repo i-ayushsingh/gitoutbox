@@ -6,7 +6,7 @@ use crate::snapshot_store::{
     GcResultDto, SnapshotComparisonDto, SnapshotStatusDto, SnapshotStore, ORPHAN_GRACE_SECONDS,
 };
 use serde::Serialize;
-use tauri::{Manager, State};
+use tauri::State;
 
 #[derive(Serialize)]
 pub struct TemplateDto {
@@ -245,13 +245,7 @@ pub async fn remove_queue_item(db: State<'_, Db>, id: i64) -> AppResult<()> {
 }
 
 fn snapshot_store(app: &tauri::AppHandle) -> AppResult<SnapshotStore> {
-    let dir = app.path().app_data_dir().map_err(|e| {
-        AppError::validation(
-            "PATH_RESOLVE_FAILED",
-            format!("Failed resolving app data dir: {e}"),
-            "Verify application storage permissions.",
-        )
-    })?;
+    let dir = crate::sandbox::resolve_app_data_dir(app)?;
     Ok(SnapshotStore::new(&dir))
 }
 

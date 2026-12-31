@@ -413,7 +413,7 @@ fn migration_v4_to_v8_idempotent_startup_and_batched_queue_perf() {
             .unwrap()
             .query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
             .unwrap(),
-        i64::from(migrations::CURRENT_SCHEMA_VERSION)
+        migrations::CURRENT_SCHEMA_VERSION
     );
     let backup_count_1 = fs::read_dir(root.join("backups")).unwrap().count();
     drop(db);

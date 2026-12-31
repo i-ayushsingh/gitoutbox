@@ -35,6 +35,7 @@ import {
   validateSchedulePreviewResponse,
 } from "../features/scheduling/scheduleUtils";
 import { api, type QueueItem, type RemoteInfo, type ScheduleAssignment } from "../lib/ipc";
+import { sanitizeDisplayText } from "../lib/sanitizeDisplay";
 import { cn } from "../lib/utils";
 import { Badge, Button, IconButton, Input } from "./ui";
 
@@ -1163,7 +1164,7 @@ export function ScheduleComposer({
                   </span>
                   <div className="min-w-0 flex-1">
                     <div className="truncate font-medium text-[var(--color-text)]">
-                      {item?.title ?? `Draft #${a.item_id}`}
+                      {sanitizeDisplayText(item?.title ?? `Draft #${a.item_id}`)}
                     </div>
                     <div className="mt-0.5 flex flex-wrap items-center gap-x-2 font-[family-name:var(--font-mono)] text-[11px] text-[var(--color-secondary)]">
                       <span>{formatShortDate(a.scheduled_time)}</span>
@@ -1171,13 +1172,58 @@ export function ScheduleComposer({
                         {formatShortTime(a.scheduled_time, timeFormat)}
                       </span>
                       {item?.target_branch && (
-                        <span className="text-[var(--color-tertiary)]">{item.target_branch}</span>
+                        <span className="text-[var(--color-tertiary)]">
+                          {sanitizeDisplayText(item.target_branch)}
+                        </span>
+                      )}
+                      {deliveryOp !== "default" && (
+                        <span className="text-[var(--color-tertiary)]">commit</span>
                       )}
                     </div>
                   </div>
                 </li>
               );
             })}
+            {deliveryOp !== "default" &&
+              preview.length > 0 &&
+              (() => {
+                const lastCommitTs = Math.max(...preview.map((a) => a.scheduled_time));
+                const pushDelayMins = Math.max(0, pushTimeOffsetMins);
+                const pushTs = lastCommitTs + pushDelayMins * 60;
+                const lastDraft = draftLookup.get(preview[preview.length - 1].item_id);
+                const targetBranch = sanitizeDisplayText(lastDraft?.target_branch ?? "main");
+                const remoteLabel = sanitizeDisplayText(pushRemote || "origin");
+                return (
+                  <li
+                    data-testid="schedule-push-preview"
+                    className="flex items-start gap-2.5 bg-[color-mix(in_srgb,var(--color-accent)_6%,transparent)] px-3 py-2.5 text-[12px]"
+                  >
+                    <span className="mt-0.5 w-5 shrink-0 font-[family-name:var(--font-mono)] text-[10px] font-semibold text-[var(--color-accent)]">
+                      PUSH
+                    </span>
+                    <div className="min-w-0 flex-1">
+                      <div className="truncate font-medium text-[var(--color-text)]">
+                        Push to {remoteLabel}/{targetBranch}
+                      </div>
+                      <div className="mt-0.5 flex flex-wrap items-center gap-x-2 font-[family-name:var(--font-mono)] text-[11px] text-[var(--color-secondary)]">
+                        <span>{formatShortDate(pushTs)}</span>
+                        <span className="font-semibold text-[var(--color-accent)]">
+                          {formatShortTime(pushTs, timeFormat)}
+                        </span>
+                        <span className="text-[var(--color-tertiary)]">
+                          {pushDelayMins === 0
+                            ? "immediately after final commit"
+                            : `+${pushDelayMins} min delay`}
+                        </span>
+                      </div>
+                      <div className="mt-0.5 text-[10px] text-[var(--color-tertiary)]">
+                        Depends on commit #{preview.length} · explicit verified commit OID (no
+                        force-push)
+                      </div>
+                    </div>
+                  </li>
+                );
+              })()}
           </ul>
         )}
       </div>

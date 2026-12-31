@@ -1250,29 +1250,59 @@ pub fn reconcile_incomplete_attempts(db: &Db) -> Vec<String> {
 }
 
 /// Resolve an uncertain execution attempt explicitly by user decision.
-/// Enforces outcome safety invariants and preserves historical error evidence.
+/// Enforces outcome safety invariants, terminal immutability, remote-check or
+/// audited manual_override gating, and preserves historical error evidence.
 pub fn resolve_uncertain_attempt(
     db: &Db,
     attempt_id: i64,
     resolution: &str,
     commit_hash: Option<&str>,
 ) -> Result<(), String> {
+    resolve_uncertain_attempt_with_override(db, attempt_id, resolution, commit_hash, false, None)
+}
+
+pub fn resolve_uncertain_attempt_with_override(
+    db: &Db,
+    attempt_id: i64,
+    resolution: &str,
+    commit_hash: Option<&str>,
+    manual_override: bool,
+    manual_override_reason: Option<&str>,
+) -> Result<(), String> {
     let attempt = db
         .get_execution_attempt(attempt_id)
         .map_err(|e| e.to_string())?;
     let preserve_history = |note: &str| -> String {
         match attempt.sanitized_error.as_deref().filter(|s| !s.is_empty()) {
-            Some(prev) => format!("{prev} | Resolution: {note}"),
-            None => format!("Resolution: {note}"),
+            Some(prev) => format!("{prev} | {note}"),
+            None => note.to_string(),
         }
     };
+
+    // SAFETY INVARIANT: Terminal completed outcomes remain immutable.
+    // Identical repeated confirmation is safe and idempotent; conflicting transitions fail.
+    if attempt.phase == "completed" {
+        if resolution == "confirm_pushed" {
+            let req_hash = commit_hash.filter(|h| !h.trim().is_empty());
+            if req_hash.is_none() || req_hash == attempt.post_commit_head.as_deref() {
+                return Ok(());
+            }
+        }
+        return Err(
+            "TERMINAL_ATTEMPT_IMMUTABLE: Completed execution attempts are immutable and cannot be altered."
+                .to_string(),
+        );
+    }
+
     match resolution {
         "confirm_committed" => {
             let hash = commit_hash
                 .filter(|h| !h.trim().is_empty())
                 .or(attempt.post_commit_head.as_deref())
                 .ok_or_else(|| "A commit OID is required to confirm a commit.".to_string())?;
-            let note = preserve_history(&format!("Manually confirmed commit {hash} exists."));
+            let note = preserve_history(&format!(
+                "Resolution: Manually confirmed commit {hash} exists."
+            ));
             db.finish_attempt(
                 attempt_id,
                 "committed",
@@ -1297,7 +1327,9 @@ pub fn resolve_uncertain_attempt(
                         .to_string(),
                 );
             }
-            let note = preserve_history("Manually confirmed no commit was created; safe to retry.");
+            let note = preserve_history(
+                "Resolution: Manually confirmed no commit was created; safe to retry.",
+            );
             db.finish_attempt(
                 attempt_id,
                 "paused",
@@ -1321,10 +1353,75 @@ pub fn resolve_uncertain_attempt(
             let hash = commit_hash
                 .filter(|h| !h.trim().is_empty())
                 .or(attempt.post_commit_head.as_deref())
-                .ok_or_else(|| "MISSING_COMMIT_OID: A verified commit OID is required to confirm push delivery.".to_string())?;
-            let note = preserve_history(&format!(
-                "Manually confirmed commit {hash} is present on remote."
-            ));
+                .ok_or_else(|| {
+                    "MISSING_COMMIT_OID: A verified commit OID is required to confirm push delivery."
+                        .to_string()
+                })?;
+
+            // Check whether remote verification actually confirmed this commit OID.
+            let remotely_verified = db.has_verified_remote_check(attempt.queue_item_id, hash)
+                || attempt
+                    .delivery_job_id
+                    .map(|jid| db.has_verified_remote_check_for_job(jid, hash))
+                    .unwrap_or(false);
+
+            let (source_tag, event_type, resolution_text, metadata_json) = if remotely_verified {
+                let meta = serde_json::json!({
+                    "resolution_source": "remote_verified",
+                    "attempt_id": attempt.id,
+                    "queue_item_id": attempt.queue_item_id,
+                    "delivery_job_id": attempt.delivery_job_id,
+                    "commit_hash": hash,
+                    "timestamp": crate::now_secs(),
+                })
+                .to_string();
+                (
+                    "remote_verified",
+                    "remote_verified_resolution",
+                    format!(
+                        "Resolution (remote_verified): Remote check confirmed commit {hash} is present."
+                    ),
+                    meta,
+                )
+            } else {
+                // Phase 7C approved product decision: allow explicit manual resolution ONLY
+                // with explicit confirmation + non-empty typed reason + durable audit evidence.
+                let clean_reason = manual_override_reason
+                    .map(str::trim)
+                    .filter(|r| r.len() >= 3)
+                    .ok_or_else(|| {
+                        "MANUAL_OVERRIDE_REQUIRED: Remote verification has not confirmed this commit. Run Check remote first, or provide an explicit manual override with a reason (at least 3 characters)."
+                            .to_string()
+                    })?;
+                if !manual_override {
+                    return Err(
+                        "MANUAL_OVERRIDE_REQUIRED: Explicit manual override confirmation is required because remote verification has not confirmed this commit."
+                            .to_string(),
+                    );
+                }
+                let sanitized_reason = gitoutbox_core::git::sanitize(clean_reason);
+                let meta = serde_json::json!({
+                    "resolution_source": "manual_override",
+                    "attempt_id": attempt.id,
+                    "queue_item_id": attempt.queue_item_id,
+                    "delivery_job_id": attempt.delivery_job_id,
+                    "commit_hash": hash,
+                    "reason": sanitized_reason,
+                    "original_error": attempt.sanitized_error,
+                    "timestamp": crate::now_secs(),
+                })
+                .to_string();
+                (
+                    "manual_override",
+                    "manual_push_override",
+                    format!(
+                        "Resolution (manual_override): Manually marked commit {hash} pushed without confirmed remote match. Reason: {sanitized_reason}"
+                    ),
+                    meta,
+                )
+            };
+
+            let note = preserve_history(&resolution_text);
             db.finish_attempt(
                 attempt_id,
                 "completed",
@@ -1333,16 +1430,38 @@ pub fn resolve_uncertain_attempt(
                 Some(hash),
                 attempt.error_code.as_deref(),
                 Some(&note),
-                None,
+                Some(source_tag),
             )
             .map_err(|e| e.to_string())?;
+            let _ = db.add_activity_event(
+                if source_tag == "manual_override" {
+                    "warning"
+                } else {
+                    "info"
+                },
+                Some(attempt.repository_id),
+                attempt.queue_item_id,
+                event_type,
+                &resolution_text,
+                Some(&metadata_json),
+            );
             if let Some(item_id) = attempt.queue_item_id {
                 let _ = db.complete_execution(item_id, hash);
+            }
+            if let Some(job_id) = attempt.delivery_job_id {
+                let _ = db.update_delivery_job_status(
+                    job_id,
+                    "completed",
+                    "yes",
+                    "yes",
+                    Some(hash),
+                    Some(&resolution_text),
+                );
             }
             Ok(())
         }
         "dismiss" => {
-            let note = preserve_history("Attempt paused after manual review.");
+            let note = preserve_history("Resolution: Attempt paused after manual review.");
             db.finish_attempt(
                 attempt_id,
                 "paused",

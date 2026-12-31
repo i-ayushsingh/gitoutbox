@@ -12,7 +12,8 @@ import {
   Badge,
   Button,
 } from "../../components/ui";
-import { api, type ExecutionAttempt } from "../../lib/ipc";
+import { api, type ExecutionAttempt, formatAppError } from "../../lib/ipc";
+import { sanitizeDisplayText } from "../../lib/sanitizeDisplay";
 
 function phaseBadge(phase: string): {
   label: string;
@@ -46,11 +47,15 @@ export function AttemptHistorySection({ itemId }: { itemId: number }) {
   const [busyId, setBusyId] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [remoteNote, setRemoteNote] = useState<string | null>(null);
+  const [remoteStatus, setRemoteStatus] = useState<Record<number, "present" | "unconfirmed">>({});
+  const [overrideAcknowledged, setOverrideAcknowledged] = useState(false);
+  const [overrideReason, setOverrideReason] = useState("");
   const [confirmAction, setConfirmAction] = useState<{
     attempt: ExecutionAttempt;
     resolution: "confirm_pushed" | "confirm_not_committed";
     title: string;
     description: string;
+    requiresOverride?: boolean;
   } | null>(null);
 
   const load = useCallback(() => {
@@ -67,14 +72,26 @@ export function AttemptHistorySection({ itemId }: { itemId: number }) {
     load();
   }, [load]);
 
-  const handleResolve = async (attemptId: number, resolution: string, hash?: string | null) => {
+  const handleResolve = async (
+    attemptId: number,
+    resolution: string,
+    hash?: string | null,
+    manualOverride?: boolean,
+    manualOverrideReason?: string,
+  ) => {
     setBusyId(attemptId);
     setError(null);
     try {
-      await api.resolveUncertainAttempt(attemptId, resolution, hash ?? undefined);
+      await api.resolveUncertainAttempt(
+        attemptId,
+        resolution,
+        hash ?? undefined,
+        manualOverride,
+        manualOverrideReason,
+      );
       load();
     } catch (e) {
-      setError(String(e));
+      setError(formatAppError(e));
     } finally {
       setBusyId(null);
     }
@@ -86,10 +103,14 @@ export function AttemptHistorySection({ itemId }: { itemId: number }) {
     setRemoteNote(null);
     try {
       const res = await api.checkRemoteForItem(itemId);
-      setRemoteNote(res.detail);
+      setRemoteStatus((prev) => ({
+        ...prev,
+        [attemptId]: res.status === "present" ? "present" : "unconfirmed",
+      }));
+      setRemoteNote(sanitizeDisplayText(res.detail));
       load();
     } catch (e) {
-      setError(String(e));
+      setError(formatAppError(e));
     } finally {
       setBusyId(null);
     }
@@ -133,17 +154,37 @@ export function AttemptHistorySection({ itemId }: { itemId: number }) {
         {attempts.map((a) => {
           const st = phaseBadge(a.phase);
           const hasConfirmedCommit = a.commit_outcome === "yes" || Boolean(a.post_commit_head);
+          const isManualOverride =
+            a.recovery_hint === "manual_override" ||
+            Boolean(a.sanitized_error?.includes("manual_override"));
+          const isRemoteVerified =
+            a.recovery_hint === "remote_verified" ||
+            remoteStatus[a.id] === "present" ||
+            Boolean(a.sanitized_error?.includes("remote_verified"));
+          const isInconclusive = remoteStatus[a.id] === "unconfirmed";
           return (
             <li
               key={a.id}
               className="rounded-[8px] border border-[var(--color-border-subtle)] bg-[var(--color-workspace)] p-2.5 text-[11px]"
             >
-              <div className="flex items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="font-[family-name:var(--font-mono)] text-[var(--color-secondary)]">
                   Attempt #{a.id}
                   {a.snapshot_revision ? ` · snap rev ${a.snapshot_revision}` : ""}
                 </span>
-                <Badge variant={st.variant}>{st.label}</Badge>
+                <div className="flex items-center gap-1">
+                  {a.phase === "completed" && isManualOverride && (
+                    <Badge variant="warning" data-testid={`attempt-manual-override-${a.id}`}>
+                      Manually resolved
+                    </Badge>
+                  )}
+                  {a.phase === "completed" && !isManualOverride && isRemoteVerified && (
+                    <Badge variant="success" data-testid={`attempt-remote-verified-${a.id}`}>
+                      Remote verified
+                    </Badge>
+                  )}
+                  <Badge variant={st.variant}>{st.label}</Badge>
+                </div>
               </div>
               <div className="mt-1 flex flex-wrap gap-x-3 gap-y-0.5 font-[family-name:var(--font-mono)] text-[10px] text-[var(--color-tertiary)]">
                 <span>Commit: {a.commit_outcome}</span>
@@ -168,7 +209,16 @@ export function AttemptHistorySection({ itemId }: { itemId: number }) {
                       aria-hidden="true"
                     />
                   )}
-                  <span>{a.sanitized_error}</span>
+                  <span>{sanitizeDisplayText(a.sanitized_error)}</span>
+                </p>
+              )}
+              {a.phase === "uncertain" && isInconclusive && (
+                <p
+                  role="status"
+                  className="mt-1.5 rounded-[6px] border border-[color-mix(in_srgb,var(--color-warning)_32%,transparent)] bg-[color-mix(in_srgb,var(--color-warning)_8%,transparent)] px-2 py-1 text-[10px] text-[var(--color-warning)]"
+                >
+                  Remote verification was inconclusive. Do not recommit. Inspect the remote branch
+                  directly before choosing Manual resolution.
                 </p>
               )}
               {a.phase === "uncertain" && (
@@ -180,15 +230,17 @@ export function AttemptHistorySection({ itemId }: { itemId: number }) {
                       size="sm"
                       className="h-6 px-2 text-[10px]"
                       disabled={busyId === a.id}
-                      onClick={() =>
+                      onClick={() => {
+                        setOverrideAcknowledged(false);
+                        setOverrideReason("");
                         setConfirmAction({
                           attempt: a,
                           resolution: "confirm_not_committed",
                           title: "Confirm no commit was created?",
                           description:
                             "Only confirm this after checking `git log` in the repository and verifying HEAD did not advance with this draft's changes. Historical attempt evidence will be preserved.",
-                        })
-                      }
+                        });
+                      }}
                     >
                       Confirm no commit
                     </Button>
@@ -209,16 +261,23 @@ export function AttemptHistorySection({ itemId }: { itemId: number }) {
                         size="sm"
                         className="h-6 px-2 text-[10px]"
                         disabled={busyId === a.id}
-                        onClick={() =>
+                        onClick={() => {
+                          setOverrideAcknowledged(false);
+                          setOverrideReason("");
                           setConfirmAction({
                             attempt: a,
                             resolution: "confirm_pushed",
-                            title: "Confirm commit is on remote?",
-                            description: `Only confirm after verifying commit ${a.post_commit_head?.slice(0, 10)} exists on the remote branch. This marks delivery complete without pushing again. Historical evidence is preserved.`,
-                          })
-                        }
+                            requiresOverride: !isRemoteVerified,
+                            title: isRemoteVerified
+                              ? "Complete remotely verified delivery?"
+                              : "Manual resolution — mark pushed without remote match?",
+                            description: isRemoteVerified
+                              ? `Remote verification confirmed commit ${a.post_commit_head?.slice(0, 10)}. This marks delivery complete without pushing again.`
+                              : `Remote verification has NOT confirmed commit ${a.post_commit_head?.slice(0, 10)} on the remote branch. Marking this pushed records a permanent manual_override audit entry without triggering any commit or push.`,
+                          });
+                        }}
                       >
-                        Confirm pushed
+                        {isRemoteVerified ? "Complete delivery" : "Manual resolution…"}
                       </Button>
                     </>
                   )}
@@ -238,23 +297,74 @@ export function AttemptHistorySection({ itemId }: { itemId: number }) {
         })}
       </ul>
 
-      <AlertDialog open={confirmAction != null} onOpenChange={(o) => !o && setConfirmAction(null)}>
+      <AlertDialog
+        open={confirmAction != null}
+        onOpenChange={(o) => {
+          if (!o) {
+            setConfirmAction(null);
+            setOverrideAcknowledged(false);
+            setOverrideReason("");
+          }
+        }}
+      >
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>{confirmAction?.title}</AlertDialogTitle>
             <AlertDialogDescription>{confirmAction?.description}</AlertDialogDescription>
           </AlertDialogHeader>
+          {confirmAction?.requiresOverride && (
+            <div className="space-y-3 px-1 py-2 text-[12px]">
+              <label className="block space-y-1">
+                <span className="text-[11px] font-medium text-[var(--color-secondary)]">
+                  Audit reason (required, stored permanently in manual_override history)
+                </span>
+                <textarea
+                  aria-label="Manual resolution reason"
+                  value={overrideReason}
+                  onChange={(e) => setOverrideReason(e.target.value)}
+                  placeholder="e.g. Verified commit on remote host via web UI after VPN timeout"
+                  rows={2}
+                  className="w-full rounded-[7px] border border-[var(--color-border)] bg-[var(--color-workspace)] px-2.5 py-1.5 text-[12px] text-[var(--color-text)]"
+                />
+              </label>
+              <label className="flex cursor-pointer items-start gap-2 text-[11px] text-[var(--color-secondary)]">
+                <input
+                  type="checkbox"
+                  checked={overrideAcknowledged}
+                  onChange={(e) => setOverrideAcknowledged(e.target.checked)}
+                  className="mt-0.5"
+                />
+                <span>
+                  I understand remote outcome is unconfirmed. This marks the delivery complete
+                  locally as a manual override and preserves the original attempt evidence.
+                </span>
+              </label>
+            </div>
+          )}
           <AlertDialogFooter>
             <AlertDialogCancel>Cancel</AlertDialogCancel>
             <AlertDialogAction
+              disabled={
+                Boolean(confirmAction?.requiresOverride) &&
+                (!overrideAcknowledged || overrideReason.trim().length < 3)
+              }
               onClick={() => {
                 if (!confirmAction) return;
-                const { attempt, resolution } = confirmAction;
+                const { attempt, resolution, requiresOverride } = confirmAction;
+                const reason = overrideReason.trim();
                 setConfirmAction(null);
-                void handleResolve(attempt.id, resolution, attempt.post_commit_head);
+                setOverrideAcknowledged(false);
+                setOverrideReason("");
+                void handleResolve(
+                  attempt.id,
+                  resolution,
+                  attempt.post_commit_head,
+                  Boolean(requiresOverride),
+                  requiresOverride ? reason : undefined,
+                );
               }}
             >
-              Confirm resolution
+              {confirmAction?.requiresOverride ? "Record manual override" : "Confirm resolution"}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>

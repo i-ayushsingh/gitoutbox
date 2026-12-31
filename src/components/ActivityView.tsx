@@ -26,7 +26,7 @@ import {
   formatShortTime,
   parseLocalDateTime,
 } from "../features/scheduling/scheduleUtils";
-import { api, type ActivityEvent, type Repository } from "../lib/ipc";
+import { type ActivityEvent, api, type Repository } from "../lib/ipc";
 import { cn } from "../lib/utils";
 import { Badge, Button, EmptyState, ErrorState, IconButton, Input, LoadingState, Mono } from "./ui";
 
@@ -99,6 +99,30 @@ function getEventMeta(event: ActivityEvent): EventMeta {
   }
   if (type.includes("scheduled")) {
     return { title: "Commit scheduled", icon: CalendarClock, variant: "info", group: "scheduled" };
+  }
+  if (type === "manual_push_override") {
+    return {
+      title: "Manual push override",
+      icon: AlertTriangle,
+      variant: "warning",
+      group: "system",
+    };
+  }
+  if (type === "remote_verified_resolution" || type === "remote_check_present") {
+    return {
+      title: "Remote verified",
+      icon: RotateCcw,
+      variant: "success",
+      group: "executed",
+    };
+  }
+  if (type === "remote_check_unconfirmed") {
+    return {
+      title: "Remote check inconclusive",
+      icon: AlertTriangle,
+      variant: "warning",
+      group: "failed",
+    };
   }
   if (type === "reconciliation_completed") {
     return {

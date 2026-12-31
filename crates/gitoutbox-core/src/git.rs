@@ -123,6 +123,16 @@ fn run_git_with_limits(
         .env("LC_ALL", "C");
     if read_only {
         cmd.env("GIT_OPTIONAL_LOCKS", "0");
+        // Phase 7C: prevent read-only inspections from invoking repo-configured
+        // external helpers, pagers, or diff converters.
+        cmd.args([
+            "-c",
+            "core.fsmonitor=false",
+            "-c",
+            "core.pager=cat",
+            "-c",
+            "diff.external=",
+        ]);
     }
     cmd.args(args);
 

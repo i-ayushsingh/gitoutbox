@@ -536,7 +536,9 @@ export function OutboxView({
   if (unifiedCounts.waiting > 0) summaryParts.push(`${unifiedCounts.waiting} waiting`);
   if (unifiedCounts.running > 0) summaryParts.push(`${unifiedCounts.running} running`);
   if (unifiedCounts.attention > 0) {
-    summaryParts.push(`${unifiedCounts.attention} need attention`);
+    summaryParts.push(
+      `${unifiedCounts.attention} ${unifiedCounts.attention === 1 ? "needs" : "need"} attention`,
+    );
   }
   if (unifiedCounts.nextDeliveryTime != null) {
     summaryParts.push(

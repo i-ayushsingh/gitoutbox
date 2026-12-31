@@ -48,6 +48,7 @@ import {
   type ActivityEvent,
   type AppPreferences,
   api,
+  type DiagnosticsBundle,
   type GitCheck as GitCheckResult,
   type QueueItem,
   type Repository,
@@ -487,6 +488,7 @@ export function SettingsView({
   // Diagnostics modal & snapshot storage usage
   const [logsModalOpen, setLogsModalOpen] = useState(false);
   const [diagStatus, setDiagStatus] = useState<string | null>(null);
+  const [diagnosticsBundle, setDiagnosticsBundle] = useState<DiagnosticsBundle | null>(null);
   const [exportedLogs, setExportedLogs] = useState("");
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [snapshotUsage, setSnapshotUsage] = useState<SnapshotStorageUsage | null>(null);
@@ -502,6 +504,22 @@ export function SettingsView({
   useEffect(() => {
     if (activeTab === "storage") refreshSnapshotUsage();
   }, [activeTab, refreshSnapshotUsage]);
+
+  useEffect(() => {
+    if (activeTab !== "diagnostics") return;
+    let active = true;
+    api
+      .getDiagnosticsSummary()
+      .then((bundle) => {
+        if (active) setDiagnosticsBundle(bundle);
+      })
+      .catch(() => {
+        if (active) setDiagnosticsBundle(null);
+      });
+    return () => {
+      active = false;
+    };
+  }, [activeTab]);
 
   const handleCleanSnapshots = async () => {
     setSnapshotGcBusy(true);
@@ -868,6 +886,7 @@ export function SettingsView({
     const lines = [
       "GitOutbox Diagnostics Summary (sanitized)",
       `App version: 0.2.2`,
+      ...(diagnosticsBundle?.sandbox_mode ? ["Environment: Test sandbox (isolated app data)"] : []),
       `Platform: ${typeof navigator !== "undefined" ? navigator.platform : "Windows"}`,
       `Theme: ${theme} | Density: ${density} | Text scale: ${textScale}% | Motion: ${motion} | Time format: ${timeFormat}`,
       `Git installed: ${gitCheck ? (gitCheck.installed ? "yes" : "no") : "not checked"}`,
@@ -896,6 +915,7 @@ export function SettingsView({
     executionMode,
     missedPolicy,
     recentEvents.length,
+    diagnosticsBundle?.sandbox_mode,
   ]);
 
   return (
@@ -1768,10 +1788,26 @@ export function SettingsView({
 
             {activeTab === "diagnostics" && (
               <>
-                <SettingsHeader
-                  title="Diagnostics"
-                  desc="Copy a sanitized environment summary or inspect recent activity logs for troubleshooting."
-                />
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <SettingsHeader
+                    title="Diagnostics"
+                    desc="Copy a sanitized environment summary or inspect recent activity logs for troubleshooting."
+                  />
+                  {diagnosticsBundle?.sandbox_mode && (
+                    <Badge variant="warning" data-testid="sandbox-mode-badge">
+                      Test sandbox
+                    </Badge>
+                  )}
+                </div>
+                {diagnosticsBundle?.sandbox_mode && (
+                  <p
+                    role="status"
+                    className="rounded-[8px] border border-[var(--color-border-subtle)] bg-[var(--color-surface)] px-3 py-2 text-[12px] text-[var(--color-secondary)]"
+                  >
+                    Running in an isolated test sandbox. Database, logs, snapshots, and WebView data
+                    are redirected away from production GitOutbox storage.
+                  </p>
+                )}
                 <SettingsSection title="Sanitized environment summary">
                   <pre className="max-h-96 overflow-auto whitespace-pre-wrap break-words rounded-[8px] border border-[var(--color-border-subtle)] bg-[var(--color-workspace)] p-3 font-[family-name:var(--font-mono)] text-[11px] leading-relaxed text-[var(--color-secondary)]">
                     {diagnosticSummary}
@@ -1874,7 +1910,11 @@ export function SettingsView({
                         <a
                           href={latestVersion.url}
                           target="_blank"
-                          rel="noreferrer"
+                          rel="noopener noreferrer"
+                          onClick={(e) => {
+                            e.preventDefault();
+                            void api.openExternalUrl(latestVersion.url).catch(() => {});
+                          }}
                           className="inline-flex items-center gap-1 text-[12px] font-medium text-[var(--color-accent)] hover:underline"
                         >
                           {latestVersion.tag} available
@@ -1932,7 +1972,11 @@ export function SettingsView({
                       <a
                         href={link.href}
                         target="_blank"
-                        rel="noreferrer"
+                        rel="noopener noreferrer"
+                        onClick={(e) => {
+                          e.preventDefault();
+                          void api.openExternalUrl(link.href).catch(() => {});
+                        }}
                         className="inline-flex items-center gap-1 text-[12px] font-medium text-[var(--color-accent)] hover:underline"
                       >
                         Open

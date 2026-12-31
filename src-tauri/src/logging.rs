@@ -126,9 +126,9 @@ impl RotatingLogger {
 }
 
 /// Apply strict credential, token, query-secret, header, and user-home path redaction.
+/// Loops over EVERY occurrence of each sensitive pattern so multi-secret lines are fully scrubbed.
 pub fn redact_for_logs(input: &str) -> String {
     let mut s = sanitize(input);
-    // Redact common bearer/token/password/api_key patterns case-insensitively.
     for key in [
         "authorization:",
         "bearer ",
@@ -136,21 +136,37 @@ pub fn redact_for_logs(input: &str) -> String {
         "gho_",
         "github_pat_",
         "glpat-",
+        "azp_",
+        "npm_",
+        "akia",
         "x-access-token:",
+        "access_token=",
+        "client_secret=",
         "api_key=",
         "token=",
         "password=",
         "secret=",
     ] {
-        let lower = s.to_ascii_lowercase();
-        if let Some(pos) = lower.find(key) {
-            let start = pos + key.len();
+        let mut cursor = 0usize;
+        while cursor < s.len() {
+            let lower = s[cursor..].to_ascii_lowercase();
+            let Some(rel) = lower.find(key) else {
+                break;
+            };
+            let start = cursor + rel + key.len();
             let end = s[start..]
-                .find(|c: char| c.is_whitespace() || c == '&' || c == '"' || c == '\'' || c == ',')
-                .map(|rel| start + rel)
+                .find(|c: char| {
+                    c.is_whitespace() || c == '&' || c == '"' || c == '\'' || c == ',' || c == ';'
+                })
+                .map(|r| start + r)
                 .unwrap_or(s.len());
-            if end > start {
+            if end > start && &s[start..end] != "[REDACTED]" {
                 s.replace_range(start..end, "[REDACTED]");
+                cursor = start + "[REDACTED]".len();
+            } else if start > cursor && s.is_char_boundary(start) {
+                cursor = start;
+            } else {
+                cursor += s[cursor..].chars().next().map_or(1, char::len_utf8);
             }
         }
     }
@@ -236,6 +252,7 @@ pub struct DiagnosticsBundle {
     pub snapshot_bytes: i64,
     pub snapshot_blobs: i64,
     pub recurring_rules: i64,
+    pub sandbox_mode: bool,
     pub log_excerpt: Vec<String>,
     pub privacy_notice: String,
 }
@@ -267,16 +284,44 @@ pub fn build_diagnostics_bundle(db: &Db, scheduler_paused: bool) -> DiagnosticsB
         snapshot_bytes: snap.as_ref().map(|s| s.total_bytes as i64).unwrap_or(0),
         snapshot_blobs: snap.as_ref().map(|s| s.unique_blob_count as i64).unwrap_or(0),
         recurring_rules,
+        sandbox_mode: crate::sandbox::is_sandbox_active(),
         log_excerpt: read_global_log_tail(120),
         privacy_notice: "Local-only sanitized diagnostics. Contains zero repository files, diffs, snapshot bytes, or credentials.".to_string(),
     }
 }
 
 pub fn export_bundle_to_file(bundle: &DiagnosticsBundle, output_path: &Path) -> Result<(), String> {
-    if let Some(parent) = output_path.parent() {
-        fs::create_dir_all(parent).map_err(|e| format!("Failed creating export dir: {e}"))?;
-    }
+    let parent = output_path
+        .parent()
+        .ok_or_else(|| "Diagnostics export path must have a parent directory.".to_string())?;
+    fs::create_dir_all(parent).map_err(|e| format!("Failed creating export dir: {e}"))?;
     let json = serde_json::to_string_pretty(bundle)
         .map_err(|e| format!("Failed serializing diagnostics bundle: {e}"))?;
-    fs::write(output_path, json).map_err(|e| format!("Failed writing diagnostics bundle: {e}"))
+    // Atomic publication: write temp file, fsync, rename into destination.
+    let tmp_name = format!(
+        ".{}.tmp-{}",
+        output_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("diagnostics.json"),
+        std::process::id()
+    );
+    let tmp_path = parent.join(tmp_name);
+    let write_res = (|| -> Result<(), String> {
+        let mut f =
+            File::create(&tmp_path).map_err(|e| format!("Failed creating temp file: {e}"))?;
+        f.write_all(json.as_bytes())
+            .map_err(|e| format!("Failed writing diagnostics bundle: {e}"))?;
+        let _ = f.sync_all();
+        Ok(())
+    })();
+    if let Err(err) = write_res {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(err);
+    }
+    if let Err(e) = fs::rename(&tmp_path, output_path) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(format!("Failed publishing diagnostics bundle: {e}"));
+    }
+    Ok(())
 }

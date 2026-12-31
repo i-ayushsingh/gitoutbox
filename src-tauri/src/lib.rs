@@ -4,8 +4,10 @@ pub mod error;
 pub mod events;
 pub mod execution;
 pub mod logging;
+pub mod sandbox;
 pub mod scheduler_runtime;
 pub mod snapshot_store;
+pub mod validation;
 
 use db::Db;
 use tauri::menu::{MenuBuilder, MenuItemBuilder};
@@ -279,6 +281,12 @@ pub fn tick_scheduler(db: &Db, locks: &ExecutionLocks, notifier: Option<Notifier
         // If the first item is a PushPending retry, we execute it and stop processing for this repo this tick
         if items[0].status == "PushPending" {
             let first = &items[0];
+            if db
+                .has_active_delivery_job_for_item(first.id)
+                .unwrap_or(false)
+            {
+                continue;
+            }
             let repo_path = &first.repository_path;
             match execution::execute_item(db, locks, first.id, repo_path) {
                 Ok(hash) => {
@@ -334,7 +342,12 @@ pub fn tick_scheduler(db: &Db, locks: &ExecutionLocks, notifier: Option<Notifier
                     } else {
                         candidate.execution_mode.as_str()
                     };
-                    if candidate.status == "Scheduled" && cand_mode == "push_at_end" {
+                    if candidate.status == "Scheduled"
+                        && cand_mode == "push_at_end"
+                        && !db
+                            .has_active_delivery_job_for_item(candidate.id)
+                            .unwrap_or(false)
+                    {
                         batch_ids.push(candidate.id);
                     } else {
                         break;
@@ -602,21 +615,64 @@ pub struct TrayPauseItem(pub tauri::menu::MenuItem<tauri::Wry>);
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
-        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+    // Phase 7B: validate compile-gated test sandbox BEFORE initializing plugins,
+    // WebView2 user-data storage, or single-instance coordination. Fails closed!
+    let pre_sandbox = match sandbox::active_sandbox_dir(None) {
+        Ok(dir) => dir,
+        Err(err) => {
+            eprintln!("[GitOutbox] Sandbox validation failed: {err}");
+            std::process::exit(2);
+        }
+    };
+    let _sandbox_lock = if let Some(ref sdir) = pre_sandbox {
+        let webview_dir = sdir.join("webview");
+        let _ = std::fs::create_dir_all(&webview_dir);
+        #[cfg(target_os = "windows")]
+        std::env::set_var("WEBVIEW2_USER_DATA_FOLDER", &webview_dir);
+        match sandbox::acquire_sandbox_lock(sdir) {
+            Ok(f) => Some(f),
+            Err(err) => {
+                eprintln!("[GitOutbox] Sandbox lock failed: {err}");
+                std::process::exit(2);
+            }
+        }
+    } else {
+        None
+    };
+
+    let mut builder = tauri::Builder::default();
+    if pre_sandbox.is_none() {
+        builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             if let Some(window) = app.get_webview_window("main") {
                 let _ = window.unminimize();
                 let _ = window.show();
                 let _ = window.set_focus();
             }
-        }))
+        }));
+    }
+
+    builder
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
         .setup(|app| {
-            let dir = app.path().app_data_dir().expect("app data dir");
+            let dir = sandbox::resolve_app_data_dir(app.handle())
+                .map_err(|e| std::io::Error::other(e.to_string()))?;
+            let in_sandbox = sandbox::is_sandbox_active();
+            if in_sandbox {
+                if let Some(win) = app.get_webview_window("main") {
+                    let _ = win.set_title("GitOutbox [Test sandbox]");
+                }
+            }
             std::fs::create_dir_all(&dir)?;
             logging::init_global_logger(&dir);
-            logging::log_info("startup", "GitOutbox backend initializing");
+            logging::log_info(
+                "startup",
+                if in_sandbox {
+                    "GitOutbox backend initializing (TEST SANDBOX MODE)"
+                } else {
+                    "GitOutbox backend initializing"
+                },
+            );
             let db = Db::open(&dir.join("gitoutbox.db"))?;
             let initial_paused = db.get_scheduler_paused();
             let scheduler_state = SchedulerState::new(initial_paused);
@@ -820,9 +876,7 @@ pub fn run() {
                         let sched_tick = sched_clone.clone();
                         let _ = tauri::async_runtime::spawn_blocking(move || {
                             let _ = scheduler_runtime::materialize_due_recurrences(&db_tick, now_secs());
-                            let snap_store = app_tick
-                                .path()
-                                .app_data_dir()
+                            let snap_store = sandbox::resolve_app_data_dir(&app_tick)
                                 .ok()
                                 .map(|d| snapshot_store::SnapshotStore::new(&d));
                             dispatch_due_delivery_jobs(
@@ -907,6 +961,7 @@ pub fn run() {
             commands::get_scheduler_paused,
             commands::set_scheduler_paused,
             commands::open_app_data_dir,
+            commands::open_external_url,
             commands::get_app_preferences,
             commands::set_app_preferences,
             commands::create_draft_snapshot,

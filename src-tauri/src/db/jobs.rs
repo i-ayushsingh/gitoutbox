@@ -580,14 +580,18 @@ impl Db {
                 continue;
             };
             if status != "Scheduled" && status != "Paused" {
+                let readable = match status.as_str() {
+                    "PushPending" => "Push pending",
+                    other => other,
+                };
                 skipped.push(BulkRescheduleSkipped {
                     id: item_id,
                     kind: "item".to_string(),
-                    reason: format!("Status '{status}' cannot be bulk rescheduled."),
+                    reason: format!("Status '{readable}' cannot be bulk rescheduled."),
                 });
                 continue;
             }
-            if current_time == Some(new_time) {
+            if current_time.map(|c| c.div_euclid(60)) == Some(new_time.div_euclid(60)) {
                 skipped.push(BulkRescheduleSkipped {
                     id: item_id,
                     kind: "item".to_string(),
@@ -623,14 +627,19 @@ impl Db {
                 continue;
             };
             if !matches!(status.as_str(), "pending" | "waiting_dependency" | "paused") {
+                let readable = match status.as_str() {
+                    "waiting_dependency" => "Waiting on commit",
+                    "uncertain" => "Needs remote check",
+                    other => other,
+                };
                 skipped.push(BulkRescheduleSkipped {
                     id: job_id,
                     kind: "job".to_string(),
-                    reason: format!("Job status '{status}' cannot be bulk rescheduled."),
+                    reason: format!("Job status '{readable}' cannot be bulk rescheduled."),
                 });
                 continue;
             }
-            if current_time == Some(new_time) {
+            if current_time.map(|c| c.div_euclid(60)) == Some(new_time.div_euclid(60)) {
                 skipped.push(BulkRescheduleSkipped {
                     id: job_id,
                     kind: "job".to_string(),

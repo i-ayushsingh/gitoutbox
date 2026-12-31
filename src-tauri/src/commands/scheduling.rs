@@ -4,7 +4,7 @@ use super::drafts::{item_to_dto, QueueItemDto};
 use crate::db::Db;
 use crate::error::{AppError, AppResult};
 use crate::snapshot_store::SnapshotStore;
-use tauri::{Manager, State};
+use tauri::State;
 
 #[derive(serde::Deserialize)]
 pub struct ScheduleAssignmentInput {
@@ -21,13 +21,7 @@ pub async fn schedule_items(
     repo_path: String,
 ) -> AppResult<()> {
     let db = db.inner().clone();
-    let app_data = app.path().app_data_dir().map_err(|e| {
-        AppError::validation(
-            "PATH_RESOLVE_FAILED",
-            format!("Failed resolving app data dir: {e}"),
-            "Verify application storage permissions.",
-        )
-    })?;
+    let app_data = crate::sandbox::resolve_app_data_dir(&app)?;
     let pairs: Vec<(i64, i64)> = assignments
         .iter()
         .map(|a| (a.item_id, a.scheduled_time))

@@ -10,6 +10,7 @@ use tauri::State;
 
 use crate::db::{BulkRescheduleResult, Db, DeliveryJob};
 use crate::error::{AppError, AppResult};
+use crate::validation;
 
 #[derive(Serialize)]
 pub struct RemoteInfoDto {
@@ -120,6 +121,12 @@ pub async fn list_local_commits(
     branch: Option<String>,
     limit: Option<usize>,
 ) -> AppResult<Vec<LocalCommitDto>> {
+    validation::validate_positive_id("repository_id", repository_id)?;
+    if let Some(ref b) = branch {
+        if !b.trim().is_empty() {
+            validation::validate_branch_name(b)?;
+        }
+    }
     let repo = db
         .get_repository(repository_id)
         .map_err(AppError::from_db_err)?;
@@ -150,18 +157,17 @@ pub async fn inspect_outgoing_commits(
     target_branch: String,
     target_commit_oid: String,
 ) -> AppResult<OutgoingCommitsDto> {
+    validation::validate_positive_id("repository_id", repository_id)?;
+    let remote = validation::validate_remote_name(&remote_name)?.to_string();
+    let branch = validation::validate_branch_name(&target_branch)?.to_string();
+    let oid = validation::validate_full_oid(&target_commit_oid)?.to_string();
     let repo = db
         .get_repository(repository_id)
         .map_err(AppError::from_db_err)?;
     tauri::async_runtime::spawn_blocking(move || {
-        push::inspect_outgoing_commits(
-            Path::new(&repo.path),
-            &remote_name,
-            &target_branch,
-            &target_commit_oid,
-        )
-        .map(Into::into)
-        .map_err(|e| AppError::from_ipc_str("OUTGOING_INSPECT_FAILED", e))
+        push::inspect_outgoing_commits(Path::new(&repo.path), &remote, &branch, &oid)
+            .map(Into::into)
+            .map_err(|e| AppError::from_ipc_str("OUTGOING_INSPECT_FAILED", e))
     })
     .await
     .map_err(|e| {
@@ -181,11 +187,15 @@ pub async fn schedule_commit_job(
     target_branch: String,
     scheduled_time: Option<i64>,
 ) -> AppResult<DeliveryJob> {
+    let branch = validation::validate_branch_name(&target_branch)?;
+    if let Some(ts) = scheduled_time {
+        validation::validate_schedule_timestamp(ts)?;
+    }
     db.create_commit_job(
         &job_key("commit", queue_item_id),
         repository_id,
         Some(queue_item_id),
-        &target_branch,
+        branch,
         scheduled_time,
         "absolute",
         None,
@@ -205,22 +215,29 @@ pub async fn schedule_push_job(
     target_commit_oid: Option<String>,
     scheduled_time: Option<i64>,
 ) -> AppResult<DeliveryJob> {
+    validation::validate_positive_id("repository_id", repository_id)?;
+    let branch = validation::validate_branch_name(&target_branch)?;
+    let remote = validation::validate_remote_name(&remote_name)?;
+    let oid = match target_commit_oid.as_deref() {
+        Some(o) => Some(validation::validate_full_oid(o)?),
+        None => None,
+    };
+    if let Some(ts) = scheduled_time {
+        validation::validate_schedule_timestamp(ts)?;
+    }
     let repo = db
         .get_repository(repository_id)
         .map_err(AppError::from_db_err)?;
-    let sanitized_url = push::list_remotes(Path::new(&repo.path))
-        .ok()
-        .and_then(|rs| rs.into_iter().find(|r| r.name == remote_name))
-        .map(|r| r.sanitized_url);
+    let sanitized_url = validation::validate_configured_remote(Path::new(&repo.path), remote)?;
     db.create_push_job(
         &job_key("push", repository_id),
         repository_id,
         queue_item_id,
         depends_on_job_id,
-        &target_branch,
-        &remote_name,
-        sanitized_url.as_deref(),
-        target_commit_oid.as_deref(),
+        branch,
+        remote,
+        Some(&sanitized_url),
+        oid,
         scheduled_time,
     )
     .map_err(AppError::from_db_err)
@@ -236,20 +253,27 @@ pub async fn schedule_commit_and_push_independent(
     commit_time: Option<i64>,
     push_time: Option<i64>,
 ) -> AppResult<(DeliveryJob, DeliveryJob)> {
+    validation::validate_positive_id("repository_id", repository_id)?;
+    validation::validate_positive_id("queue_item_id", queue_item_id)?;
+    let branch = validation::validate_branch_name(&target_branch)?;
+    let remote = validation::validate_remote_name(&remote_name)?;
+    if let Some(ts) = commit_time {
+        validation::validate_schedule_timestamp(ts)?;
+    }
+    if let Some(ts) = push_time {
+        validation::validate_schedule_timestamp(ts)?;
+    }
     let repo = db
         .get_repository(repository_id)
         .map_err(AppError::from_db_err)?;
-    let sanitized_url = push::list_remotes(Path::new(&repo.path))
-        .ok()
-        .and_then(|rs| rs.into_iter().find(|r| r.name == remote_name))
-        .map(|r| r.sanitized_url);
+    let sanitized_url = validation::validate_configured_remote(Path::new(&repo.path), remote)?;
     db.create_commit_and_push_jobs(
         &job_key("pair", queue_item_id),
         repository_id,
         Some(queue_item_id),
-        &target_branch,
-        &remote_name,
-        sanitized_url.as_deref(),
+        branch,
+        remote,
+        Some(&sanitized_url),
         commit_time,
         push_time,
     )
@@ -268,19 +292,22 @@ pub async fn schedule_existing_commit_push(
     let repo = db
         .get_repository(repository_id)
         .map_err(AppError::from_db_err)?;
-    let sanitized_url = push::list_remotes(Path::new(&repo.path))
-        .ok()
-        .and_then(|rs| rs.into_iter().find(|r| r.name == remote_name))
-        .map(|r| r.sanitized_url);
+    let branch = validation::validate_branch_name(&target_branch)?;
+    let remote = validation::validate_remote_name(&remote_name)?;
+    let oid = validation::validate_full_oid(&commit_oid)?;
+    if let Some(ts) = scheduled_time {
+        validation::validate_schedule_timestamp(ts)?;
+    }
+    let sanitized_url = validation::validate_configured_remote(Path::new(&repo.path), remote)?;
     db.create_push_job(
         &job_key("existing-push", repository_id),
         repository_id,
         None,
         None,
-        &target_branch,
-        &remote_name,
-        sanitized_url.as_deref(),
-        Some(&commit_oid),
+        branch,
+        remote,
+        Some(&sanitized_url),
+        Some(oid),
         scheduled_time,
     )
     .map_err(AppError::from_db_err)
@@ -308,6 +335,8 @@ pub async fn reschedule_delivery_job(
     job_id: i64,
     new_time: i64,
 ) -> AppResult<()> {
+    validation::validate_positive_id("job_id", job_id)?;
+    validation::validate_schedule_timestamp(new_time)?;
     db.reschedule_delivery_job(job_id, new_time)
         .map_err(AppError::from_db_err)
 }
@@ -389,6 +418,22 @@ pub async fn check_remote_delivery_job(
                     Some(&oid),
                     None,
                 );
+                let meta = serde_json::json!({
+                    "job_id": job.id,
+                    "commit_hash": oid,
+                    "remote_tip_oid": remote_tip_oid,
+                    "exact_match": exact_match,
+                    "resolution_source": "remote_verified",
+                })
+                .to_string();
+                let _ = db_cloned.add_activity_event(
+                    "info",
+                    Some(job.repository_id),
+                    job.queue_item_id,
+                    "remote_check_present",
+                    &detail,
+                    Some(&meta),
+                );
                 Ok(RemoteCheckResultDto {
                     status: "present".to_string(),
                     exact_match,
@@ -399,12 +444,28 @@ pub async fn check_remote_delivery_job(
             RemoteVerification::Unconfirmed {
                 remote_tip_oid,
                 detail,
-            } => Ok(RemoteCheckResultDto {
-                status: "unconfirmed".to_string(),
-                exact_match: false,
-                remote_tip_oid,
-                detail,
-            }),
+            } => {
+                let meta = serde_json::json!({
+                    "job_id": job.id,
+                    "commit_hash": oid,
+                    "remote_tip_oid": remote_tip_oid,
+                })
+                .to_string();
+                let _ = db_cloned.add_activity_event(
+                    "warning",
+                    Some(job.repository_id),
+                    job.queue_item_id,
+                    "remote_check_unconfirmed",
+                    &detail,
+                    Some(&meta),
+                );
+                Ok(RemoteCheckResultDto {
+                    status: "unconfirmed".to_string(),
+                    exact_match: false,
+                    remote_tip_oid,
+                    detail,
+                })
+            }
         }
     })
     .await
@@ -423,12 +484,32 @@ pub async fn retry_push_delivery_job(
     locks: State<'_, crate::ExecutionLocks>,
     job_id: i64,
 ) -> AppResult<PushAttemptResultDto> {
+    validation::validate_positive_id("job_id", job_id)?;
     let job = db.get_delivery_job(job_id).map_err(AppError::from_db_err)?;
     if job.job_kind != "push" {
         return Err(AppError::validation(
             "INVALID_JOB_KIND",
             "Only push jobs can be retried as push-only.",
             "Select a push job.",
+        ));
+    }
+    // Phase 7C invariant: uncertain push jobs MUST undergo remote verification first
+    // and cannot be blindly retried via direct IPC.
+    if job.status == "uncertain" {
+        return Err(AppError::validation(
+            "REMOTE_CHECK_REQUIRED",
+            "This push job has an uncertain remote outcome and cannot be retried directly.",
+            "Run Check remote first. If the result remains inconclusive, inspect the remote repository or resolve explicitly with a manual override reason.",
+        ));
+    }
+    if matches!(job.status.as_str(), "completed" | "cancelled" | "running") {
+        return Err(AppError::validation(
+            "INVALID_JOB_STATE",
+            format!(
+                "Push job cannot be retried while in '{}' state.",
+                job.status.replace('_', " ")
+            ),
+            "Select a paused push job with a confirmed local commit OID.",
         ));
     }
     let repo = db
@@ -548,23 +629,30 @@ pub async fn schedule_batch_commit_and_push_at_end(
     remote_name: String,
     push_time: Option<i64>,
 ) -> AppResult<(Vec<DeliveryJob>, DeliveryJob)> {
+    validation::validate_positive_id("repository_id", repository_id)?;
+    let remote = validation::validate_remote_name(&remote_name)?;
+    if let Some(ts) = push_time {
+        validation::validate_schedule_timestamp(ts)?;
+    }
+    let mut tuples: Vec<(i64, String, Option<i64>)> = Vec::with_capacity(items.len());
+    for i in items {
+        validation::validate_positive_id("queue_item_id", i.queue_item_id)?;
+        let branch = validation::validate_branch_name(&i.target_branch)?.to_string();
+        if let Some(ts) = i.scheduled_time {
+            validation::validate_schedule_timestamp(ts)?;
+        }
+        tuples.push((i.queue_item_id, branch, i.scheduled_time));
+    }
     let repo = db
         .get_repository(repository_id)
         .map_err(AppError::from_db_err)?;
-    let sanitized_url = push::list_remotes(Path::new(&repo.path))
-        .ok()
-        .and_then(|rs| rs.into_iter().find(|r| r.name == remote_name))
-        .map(|r| r.sanitized_url);
-    let tuples: Vec<(i64, String, Option<i64>)> = items
-        .into_iter()
-        .map(|i| (i.queue_item_id, i.target_branch, i.scheduled_time))
-        .collect();
+    let sanitized_url = validation::validate_configured_remote(Path::new(&repo.path), remote)?;
     db.create_batch_commit_and_push_at_end(
         &job_key("batch-end", repository_id),
         repository_id,
         &tuples,
-        &remote_name,
-        sanitized_url.as_deref(),
+        remote,
+        Some(&sanitized_url),
         push_time,
     )
     .map_err(AppError::from_db_err)
@@ -579,23 +667,24 @@ pub async fn execute_push_existing_now(
     remote_name: String,
     commit_oid: String,
 ) -> AppResult<PushAttemptResultDto> {
+    validation::validate_positive_id("repository_id", repository_id)?;
+    let branch = validation::validate_branch_name(&target_branch)?.to_string();
+    let remote = validation::validate_remote_name(&remote_name)?.to_string();
+    let oid = validation::validate_full_oid(&commit_oid)?.to_string();
     let repo = db
         .get_repository(repository_id)
         .map_err(AppError::from_db_err)?;
-    let sanitized_url = push::list_remotes(Path::new(&repo.path))
-        .ok()
-        .and_then(|rs| rs.into_iter().find(|r| r.name == remote_name))
-        .map(|r| r.sanitized_url);
+    let sanitized_url = validation::validate_configured_remote(Path::new(&repo.path), &remote)?;
     let job = db
         .create_push_job(
             &job_key("push-now", repository_id),
             repository_id,
             None,
             None,
-            &target_branch,
-            &remote_name,
-            sanitized_url.as_deref(),
-            Some(&commit_oid),
+            &branch,
+            &remote,
+            Some(&sanitized_url),
+            Some(&oid),
             Some(crate::now_secs()),
         )
         .map_err(AppError::from_db_err)?;
@@ -605,12 +694,7 @@ pub async fn execute_push_existing_now(
         let _guard = lock
             .lock()
             .map_err(|_| AppError::lock_poisoned("repository execution lock"))?;
-        let outcome = push::push_explicit_commit_oid(
-            Path::new(&repo.path),
-            &remote_name,
-            &target_branch,
-            &commit_oid,
-        );
+        let outcome = push::push_explicit_commit_oid(Path::new(&repo.path), &remote, &branch, &oid);
         match outcome {
             PushOutcome::ConfirmedSuccess { detail } => {
                 let _ = db_cloned.update_delivery_job_status(
@@ -618,7 +702,7 @@ pub async fn execute_push_existing_now(
                     "completed",
                     "yes",
                     "yes",
-                    Some(&commit_oid),
+                    Some(&oid),
                     None,
                 );
                 Ok(PushAttemptResultDto {
@@ -633,7 +717,7 @@ pub async fn execute_push_existing_now(
                     "paused",
                     "yes",
                     "no",
-                    Some(&commit_oid),
+                    Some(&oid),
                     Some(&detail),
                 );
                 Ok(PushAttemptResultDto {
@@ -648,7 +732,7 @@ pub async fn execute_push_existing_now(
                     "paused",
                     "yes",
                     "no",
-                    Some(&commit_oid),
+                    Some(&oid),
                     Some(&detail),
                 );
                 Ok(PushAttemptResultDto {
@@ -663,7 +747,7 @@ pub async fn execute_push_existing_now(
                     "uncertain",
                     "yes",
                     "unknown",
-                    Some(&commit_oid),
+                    Some(&oid),
                     Some(&detail),
                 );
                 Ok(PushAttemptResultDto {
@@ -779,6 +863,12 @@ pub async fn list_repo_branches(db: State<'_, Db>, repository_id: i64) -> AppRes
             .args([
                 "-C",
                 &repo.path,
+                "-c",
+                "core.fsmonitor=false",
+                "-c",
+                "core.pager=cat",
+                "-c",
+                "diff.external=",
                 "for-each-ref",
                 "--format=%(refname:short)",
                 "refs/heads",

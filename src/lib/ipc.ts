@@ -296,6 +296,8 @@ export const api = {
 
   openAppDataDir: () => invoke<void>("open_app_data_dir"),
 
+  openExternalUrl: (url: string) => invoke<void>("open_external_url", { url }),
+
   createDraftSnapshot: (item_id: number) =>
     invoke<DraftSnapshot>("create_draft_snapshot", { item_id }),
 
@@ -318,8 +320,20 @@ export const api = {
   getExecutionAttempts: (queue_item_id?: number, repository_id?: number, limit?: number) =>
     invoke<ExecutionAttempt[]>("get_execution_attempts", { queue_item_id, repository_id, limit }),
 
-  resolveUncertainAttempt: (attempt_id: number, resolution: string, commit_hash?: string) =>
-    invoke<void>("resolve_uncertain_attempt", { attempt_id, resolution, commit_hash }),
+  resolveUncertainAttempt: (
+    attempt_id: number,
+    resolution: string,
+    commit_hash?: string,
+    manual_override?: boolean,
+    manual_override_reason?: string,
+  ) =>
+    invoke<void>("resolve_uncertain_attempt", {
+      attempt_id,
+      resolution,
+      commit_hash,
+      manual_override,
+      manual_override_reason,
+    }),
 
   listRemotes: (repository_id: number) => invoke<RemoteInfo[]>("list_remotes", { repository_id }),
 
@@ -760,6 +774,7 @@ export interface DiagnosticsBundle {
   snapshot_bytes: number;
   snapshot_blobs: number;
   recurring_rules: number;
+  sandbox_mode: boolean;
   log_excerpt: string[];
   privacy_notice: string;
 }

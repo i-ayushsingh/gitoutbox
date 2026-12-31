@@ -121,8 +121,9 @@ impl Db {
     }
 
     pub fn remove_repository(&self, id: i64) -> rusqlite::Result<()> {
-        let conn = self.conn()?;
-        let impact = compute_removal_impact_in_conn(&conn, id)?;
+        let mut conn = self.conn()?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let impact = compute_removal_impact_in_conn(&tx, id)?;
         if !impact.can_remove {
             return Err(rusqlite::Error::SqliteFailure(
                 rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CONSTRAINT),
@@ -131,7 +132,8 @@ impl Db {
                 })),
             ));
         }
-        conn.execute("DELETE FROM repositories WHERE id = ?1", [id])?;
+        tx.execute("DELETE FROM repositories WHERE id = ?1", [id])?;
+        tx.commit()?;
         Ok(())
     }
 

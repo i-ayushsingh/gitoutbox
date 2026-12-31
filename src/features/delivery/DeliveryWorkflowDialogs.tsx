@@ -39,7 +39,7 @@ import {
   type ResolvedOccurrence,
 } from "../../lib/ipc";
 import { cn } from "../../lib/utils";
-import { formatDateTime } from "../scheduling/scheduleUtils";
+import { formatDateTime, formatStatusLabel } from "../scheduling/scheduleUtils";
 
 export type DeliveryWorkflowMode =
   | "commit_now"
@@ -1729,7 +1729,29 @@ export interface BulkReschedulePreviewRow {
   currentTime: number | null;
   proposedTime: number;
   eligible: boolean;
+  unchanged?: boolean;
   reason?: string;
+}
+
+function readableJobStatus(status: string): string {
+  switch (status) {
+    case "waiting_dependency":
+      return "Waiting on commit";
+    case "uncertain":
+      return "Needs remote check";
+    case "pending":
+      return "Scheduled";
+    case "running":
+      return "Running";
+    case "paused":
+      return "Paused";
+    case "completed":
+      return "Completed";
+    case "cancelled":
+      return "Cancelled";
+    default:
+      return status.replaceAll("_", " ");
+  }
 }
 
 export function computeBulkReschedulePlan(
@@ -1743,6 +1765,7 @@ export function computeBulkReschedulePlan(
   eligibleItems: { id: number; scheduled_time: number }[];
   eligibleJobs: { id: number; scheduled_time: number }[];
   excluded: BulkReschedulePreviewRow[];
+  unchanged: BulkReschedulePreviewRow[];
   isNoOp: boolean;
 } {
   const rows: BulkReschedulePreviewRow[] = [];
@@ -1771,7 +1794,7 @@ export function computeBulkReschedulePlan(
             ? "Already completed — cannot reschedule."
             : item.status === "PushPending"
               ? "Commit already exists locally (Push pending) — verify remote state before rescheduling."
-              : `Status "${item.status}" is not eligible for bulk rescheduling.`;
+              : `Status "${formatStatusLabel(item.status)}" is not eligible for bulk rescheduling.`;
       rows.push({
         kind: "item",
         id: item.id,
@@ -1804,7 +1827,7 @@ export function computeBulkReschedulePlan(
         currentTime: job.scheduled_time,
         proposedTime: anchorStartTs,
         eligible: false,
-        reason: `Job status "${job.status.replaceAll("_", " ")}" is not eligible for bulk rescheduling.`,
+        reason: `Job status "${readableJobStatus(job.status)}" is not eligible for bulk rescheduling.`,
       });
     }
   }
@@ -1822,6 +1845,8 @@ export function computeBulkReschedulePlan(
         ? anchorStartTs + (entry.time - firstKnownTime)
         : anchorStartTs + idx * stepSecs;
     if (entry.kind === "job") proposedJobMap.set(entry.id, proposed);
+    const sameMinute =
+      entry.time != null && Math.floor(entry.time / 60) === Math.floor(proposed / 60);
     rows.push({
       kind: entry.kind,
       id: entry.id,
@@ -1829,6 +1854,7 @@ export function computeBulkReschedulePlan(
       currentTime: entry.time,
       proposedTime: proposed,
       eligible: true,
+      unchanged: sameMinute,
     });
   });
 
@@ -1844,6 +1870,7 @@ export function computeBulkReschedulePlan(
       return {
         ...row,
         eligible: false,
+        unchanged: false,
         reason: `Proposed time precedes uncompleted dependency job #${up.id}.`,
       };
     }
@@ -1851,21 +1878,16 @@ export function computeBulkReschedulePlan(
   });
 
   for (const r of finalRows) {
-    if (!r.eligible) continue;
+    if (!r.eligible || r.unchanged) continue;
     if (r.kind === "item") eligibleItems.push({ id: r.id, scheduled_time: r.proposedTime });
     else eligibleJobs.push({ id: r.id, scheduled_time: r.proposedTime });
   }
 
   const excluded = finalRows.filter((r) => !r.eligible);
-  const eligibleRows = finalRows.filter((r) => r.eligible);
-  const isNoOp =
-    eligibleRows.length === 0 ||
-    eligibleRows.every(
-      (r) =>
-        r.currentTime != null && Math.floor(r.currentTime / 60) === Math.floor(r.proposedTime / 60),
-    );
+  const unchanged = finalRows.filter((r) => r.eligible && r.unchanged);
+  const isNoOp = eligibleItems.length + eligibleJobs.length === 0;
 
-  return { rows: finalRows, eligibleItems, eligibleJobs, excluded, isNoOp };
+  return { rows: finalRows, eligibleItems, eligibleJobs, excluded, unchanged, isNoOp };
 }
 
 export function BulkRescheduleDialog({
@@ -1988,8 +2010,13 @@ export function BulkRescheduleDialog({
               Selected: <strong>{totalSelected}</strong>
             </span>
             <span className="text-[var(--color-success)]">
-              Eligible: <strong>{eligibleCount}</strong>
+              Updating: <strong>{eligibleCount}</strong>
             </span>
+            {(plan?.unchanged.length ?? 0) > 0 && (
+              <span className="text-[var(--color-secondary)]">
+                Unchanged: <strong>{plan?.unchanged.length ?? 0}</strong>
+              </span>
+            )}
             <span className="text-[var(--color-warning)]">
               Excluded: <strong>{plan?.excluded.length ?? 0}</strong>
             </span>
@@ -2001,8 +2028,8 @@ export function BulkRescheduleDialog({
                 <li key={`${row.kind}-${row.id}`} className="space-y-1 px-3 py-2 text-[11px]">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="font-medium text-[var(--color-text)]">{row.label}</span>
-                    <Badge variant={row.eligible ? "info" : "warning"}>
-                      {row.eligible ? "Will reschedule" : "Excluded"}
+                    <Badge variant={!row.eligible ? "warning" : row.unchanged ? "neutral" : "info"}>
+                      {!row.eligible ? "Excluded" : row.unchanged ? "Unchanged" : "Will reschedule"}
                     </Badge>
                   </div>
                   {row.eligible ? (
@@ -2011,8 +2038,15 @@ export function BulkRescheduleDialog({
                         ? formatDateTime(row.currentTime, timeFormat)
                         : "Unscheduled"}{" "}
                       →{" "}
-                      <span className="text-[var(--color-accent)]">
+                      <span
+                        className={
+                          row.unchanged
+                            ? "text-[var(--color-tertiary)]"
+                            : "text-[var(--color-accent)]"
+                        }
+                      >
                         {formatDateTime(row.proposedTime, timeFormat)}
+                        {row.unchanged ? " (no change)" : ""}
                       </span>
                     </div>
                   ) : (

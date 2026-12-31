@@ -112,6 +112,24 @@ fn run_git_timeout(
     }
 }
 
+fn run_git_readonly_timeout(
+    repo_root: &Path,
+    args: &[&str],
+    timeout: Duration,
+) -> Result<(Option<i32>, String, String), String> {
+    let mut full_args = Vec::with_capacity(args.len() + 6);
+    full_args.extend_from_slice(&[
+        "-c",
+        "core.fsmonitor=false",
+        "-c",
+        "core.pager=cat",
+        "-c",
+        "diff.external=",
+    ]);
+    full_args.extend_from_slice(args);
+    run_git_timeout(repo_root, &full_args, timeout)
+}
+
 /// Sanitize a Git remote URL by stripping embedded userinfo and query secrets.
 pub fn sanitize_remote_url(raw: &str) -> String {
     let trimmed = raw.trim();
@@ -149,13 +167,14 @@ pub fn validate_ref_arg(value: &str, label: &str) -> Result<(), String> {
 
 /// List configured Git remotes with sanitized URLs.
 pub fn list_remotes(repo_root: &Path) -> Result<Vec<RemoteInfo>, String> {
-    let (code, stdout, stderr) = run_git_timeout(repo_root, &["remote"], Duration::from_secs(10))?;
+    let (code, stdout, stderr) =
+        run_git_readonly_timeout(repo_root, &["remote"], Duration::from_secs(10))?;
     if code != Some(0) {
         return Err(format!("Failed listing remotes: {stderr}"));
     }
     let mut remotes = Vec::new();
     for name in stdout.lines().map(str::trim).filter(|s| !s.is_empty()) {
-        let url_out = run_git_timeout(
+        let url_out = run_git_readonly_timeout(
             repo_root,
             &["remote", "get-url", "--", name],
             Duration::from_secs(10),
@@ -181,7 +200,7 @@ pub fn list_local_commits(
     let max_n = limit.clamp(1, 200).to_string();
     let rev = branch.filter(|s| !s.trim().is_empty()).unwrap_or("HEAD");
     validate_ref_arg(rev, "branch")?;
-    let (code, stdout, stderr) = run_git_timeout(
+    let (code, stdout, stderr) = run_git_readonly_timeout(
         repo_root,
         &[
             "log",
@@ -225,7 +244,7 @@ fn query_remote_tip(
     target_branch: &str,
 ) -> Result<Option<String>, String> {
     let refspec = format!("refs/heads/{target_branch}");
-    let (code, stdout, stderr) = run_git_timeout(
+    let (code, stdout, stderr) = run_git_readonly_timeout(
         repo_root,
         &["ls-remote", "--heads", "--", remote_name, &refspec],
         LS_REMOTE_TIMEOUT,
@@ -262,7 +281,7 @@ pub fn inspect_outgoing_commits(
         Ok(tip) => (tip, None),
         Err(e) => {
             let tracking = format!("refs/remotes/{remote_name}/{target_branch}");
-            let local_tip = run_git_timeout(
+            let local_tip = run_git_readonly_timeout(
                 repo_root,
                 &["rev-parse", "--verify", &tracking],
                 Duration::from_secs(5),
@@ -287,7 +306,7 @@ pub fn inspect_outgoing_commits(
         None => target_commit_oid.to_string(),
     };
 
-    let (code, stdout, stderr) = run_git_timeout(
+    let (code, stdout, stderr) = run_git_readonly_timeout(
         repo_root,
         &[
             "log",
@@ -514,7 +533,7 @@ pub fn verify_remote_commit_status(
     }
 
     // Check if expected_oid is a proven ancestor of the remote tip (requires local object).
-    if let Ok((Some(0), _, _)) = run_git_timeout(
+    if let Ok((Some(0), _, _)) = run_git_readonly_timeout(
         repo_root,
         &["merge-base", "--is-ancestor", expected_oid, &tip],
         Duration::from_secs(10),

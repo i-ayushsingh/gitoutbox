@@ -1,9 +1,9 @@
 //! Diagnostics bundle, log directory, and graceful shutdown lifecycle IPC commands (Phase 5H + 5I).
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde::Serialize;
-use tauri::{Manager, State};
+use tauri::State;
 
 use crate::db::Db;
 use crate::error::{AppError, AppResult};
@@ -38,18 +38,19 @@ pub async fn export_diagnostics_bundle(
     scheduler: State<'_, crate::SchedulerState>,
     output_path: Option<String>,
 ) -> AppResult<String> {
+    let app_data = crate::sandbox::resolve_app_data_dir(&app)?;
     let bundle = build_diagnostics_bundle(&db, scheduler.is_paused());
     let dest = if let Some(p) = output_path.filter(|s| !s.trim().is_empty()) {
-        PathBuf::from(p)
+        let repo_paths: Vec<PathBuf> = db
+            .list_repositories()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|r| PathBuf::from(r.path))
+            .collect();
+        crate::validation::validate_export_path(Path::new(&p), &app_data, &repo_paths)?
     } else {
-        let dir = app.path().app_data_dir().map_err(|e| {
-            AppError::validation(
-                "PATH_RESOLVE_FAILED",
-                format!("Failed resolving app data dir: {e}"),
-                "Verify application storage permissions.",
-            )
-        })?;
-        dir.join("diagnostics")
+        app_data
+            .join("diagnostics")
             .join(format!("gitoutbox-diagnostics-{}.json", crate::now_secs()))
     };
     export_bundle_to_file(&bundle, &dest).map_err(|e| {
@@ -67,17 +68,7 @@ pub async fn get_log_directory(app: tauri::AppHandle) -> AppResult<String> {
     if let Some(dir) = global_log_dir() {
         return Ok(dir.to_string_lossy().to_string());
     }
-    let dir = app
-        .path()
-        .app_data_dir()
-        .map_err(|e| {
-            AppError::validation(
-                "PATH_RESOLVE_FAILED",
-                format!("Failed resolving app data dir: {e}"),
-                "Verify application storage permissions.",
-            )
-        })?
-        .join("logs");
+    let dir = crate::sandbox::resolve_app_data_dir(&app)?.join("logs");
     let _ = std::fs::create_dir_all(&dir);
     Ok(dir.to_string_lossy().to_string())
 }

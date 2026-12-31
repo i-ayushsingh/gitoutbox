@@ -251,4 +251,46 @@ impl Db {
             |r| r.get(0),
         )
     }
+
+    /// True if a verified `remote_check_present` activity event exists for this item/commit OID.
+    pub fn has_verified_remote_check(&self, queue_item_id: Option<i64>, commit_oid: &str) -> bool {
+        let Ok(conn) = self.conn() else {
+            return false;
+        };
+        let short = &commit_oid[..commit_oid.len().min(10)];
+        match queue_item_id {
+            Some(item_id) => conn
+                .query_row(
+                    "SELECT EXISTS(
+                         SELECT 1 FROM activity_events
+                         WHERE queue_item_id = ?1
+                           AND event_type = 'remote_check_present'
+                           AND (message LIKE '%' || ?2 || '%' OR COALESCE(metadata, '') LIKE '%' || ?2 || '%')
+                     )",
+                    (item_id, short),
+                    |r| r.get::<_, bool>(0),
+                )
+                .unwrap_or(false),
+            None => false,
+        }
+    }
+
+    /// True if a verified `remote_check_present` event was recorded for a push delivery job.
+    pub fn has_verified_remote_check_for_job(&self, job_id: i64, commit_oid: &str) -> bool {
+        let Ok(conn) = self.conn() else {
+            return false;
+        };
+        let short = &commit_oid[..commit_oid.len().min(10)];
+        conn.query_row(
+            "SELECT EXISTS(
+                 SELECT 1 FROM activity_events
+                 WHERE event_type = 'remote_check_present'
+                   AND COALESCE(metadata, '') LIKE '%' || ?1 || '%'
+                   AND COALESCE(metadata, '') LIKE '%' || ?2 || '%'
+             )",
+            (format!("\"job_id\":{job_id}"), short),
+            |r| r.get::<_, bool>(0),
+        )
+        .unwrap_or(false)
+    }
 }

@@ -145,7 +145,7 @@ fn v5_to_v8_migration_preserves_data_and_backfills_delivery_jobs() {
         .unwrap()
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(ver, i64::from(migrations::CURRENT_SCHEMA_VERSION));
+    assert_eq!(ver, migrations::CURRENT_SCHEMA_VERSION);
 
     // Legacy Scheduled item must be backfilled as a commit delivery_job.
     let jobs = db.list_delivery_jobs(Some(1), None).unwrap();
