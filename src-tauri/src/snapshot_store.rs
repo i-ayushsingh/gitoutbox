@@ -249,11 +249,8 @@ impl SnapshotStore {
             return Err("Draft has no assigned files to snapshot.".to_string());
         }
 
-        // 2. Capture base HEAD and file blobs outside the DB mutex.
-        let base_head = read_head_oid(&repo_canonical);
-        let mut captured_files = Vec::with_capacity(expected_files.len());
-        let mut staged_meta: Vec<(PathBuf, u64, Option<SystemTime>)> = Vec::new();
-
+        // 2. Validate ALL assigned paths BEFORE spawning any Git subprocess so traversal
+        //    or internal `.git` paths never reach `git check-attr` or `git ls-files`.
         for (rel_path, orig_path, change_type) in &expected_files {
             core_exec::validate_assigned_path(&repo_canonical, rel_path)
                 .map_err(|e| format!("Unsafe path '{rel_path}': {e}"))?;
@@ -268,7 +265,22 @@ impl SnapshotStore {
                         .map_err(|e| format!("Unsafe rename source '{orig}': {e}"))?;
                 }
             }
+        }
 
+        // 3. Capture base HEAD, batch-check Git attributes/modes ONCE (eliminates 2N per-file spawns!),
+        // and stream file blobs outside the DB mutex.
+        let base_head = read_head_oid(&repo_canonical);
+        let non_deleted_paths: Vec<&str> = expected_files
+            .iter()
+            .filter(|(_, _, ct)| ct != "deleted")
+            .map(|(p, _, _)| p.as_str())
+            .collect();
+        let filter_map = batch_check_unsupported_filters(&repo_canonical, &non_deleted_paths)?;
+        let mode_map = batch_detect_file_modes(&repo_canonical, &non_deleted_paths)?;
+        let mut captured_files = Vec::with_capacity(expected_files.len());
+        let mut staged_meta: Vec<(PathBuf, u64, Option<SystemTime>)> = Vec::new();
+
+        for (rel_path, orig_path, change_type) in &expected_files {
             if change_type == "deleted" {
                 captured_files.push(crate::db::NewSnapshotFile {
                     path: rel_path.clone(),
@@ -282,7 +294,7 @@ impl SnapshotStore {
             }
 
             // Reject non-trivial git clean/smudge filters (e.g., LFS or custom drivers).
-            if has_unsupported_filter(&repo_canonical, rel_path) {
+            if filter_map.contains(rel_path.as_str()) {
                 return Err(format!(
                     "File '{rel_path}' uses a Git filter driver (e.g., Git LFS or custom clean/smudge), which is unsupported in immutable snapshots."
                 ));
@@ -303,7 +315,7 @@ impl SnapshotStore {
                 return Err(format!("Path escapes repository root: '{rel_path}'."));
             }
 
-            let mode = detect_file_mode(&repo_canonical, rel_path, &meta_before)?;
+            let mode = resolve_file_mode_from_map(rel_path, &meta_before, &mode_map)?;
             let (sha256, size) = self.store_file_streaming(&abs_canonical)?;
             staged_meta.push((
                 abs_canonical,
@@ -328,12 +340,7 @@ impl SnapshotStore {
             );
         }
         for (abs, len_before, mtime_before) in &staged_meta {
-            let meta_after = fs::symlink_metadata(abs).map_err(|_| {
-                "File disappeared during snapshot capture; please retry.".to_string()
-            })?;
-            if meta_after.len() != *len_before || meta_after.modified().ok() != *mtime_before {
-                return Err("File modified during snapshot capture; please retry.".to_string());
-            }
+            verify_metadata_unchanged(abs, *len_before, *mtime_before)?;
         }
 
         // 4. Atomically persist metadata + link queue_items.snapshot_id (revalidates state inside tx).
@@ -896,10 +903,31 @@ pub(crate) fn is_symlink_or_reparse(meta: &fs::Metadata) -> bool {
     false
 }
 
+fn git_readonly_cmd(repo_root: &Path) -> Command {
+    let mut cmd = Command::new("git");
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
+    }
+    cmd.args([
+        "-C",
+        &repo_root.to_string_lossy(),
+        "-c",
+        "core.fsmonitor=false",
+        "-c",
+        "core.pager=cat",
+        "-c",
+        "diff.external=",
+    ]);
+    cmd.env("GIT_TERMINAL_PROMPT", "0");
+    cmd.env("GIT_OPTIONAL_LOCKS", "0");
+    cmd
+}
+
 fn read_head_oid(repo_root: &Path) -> Option<String> {
-    let out = Command::new("git")
-        .args(["-C", &repo_root.to_string_lossy(), "rev-parse", "HEAD"])
-        .env("GIT_TERMINAL_PROMPT", "0")
+    let out = git_readonly_cmd(repo_root)
+        .args(["rev-parse", "HEAD"])
         .output()
         .ok()?;
     if !out.status.success() {
@@ -913,74 +941,199 @@ fn read_head_oid(repo_root: &Path) -> Option<String> {
     }
 }
 
-fn has_unsupported_filter(repo_root: &Path, rel_path: &str) -> bool {
-    let out = Command::new("git")
-        .args([
-            "-C",
-            &repo_root.to_string_lossy(),
-            "check-attr",
-            "filter",
-            "--",
-            rel_path,
-        ])
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .output();
-    if let Ok(out) = out {
-        if out.status.success() {
-            let text = String::from_utf8_lossy(&out.stdout);
-            if let Some(val) = text.split(':').nth(2).map(str::trim) {
-                if !val.is_empty() && val != "unspecified" && val != "unset" {
-                    return true;
-                }
-            }
+/// Parse NUL-delimited `git check-attr -z --stdin filter` output into the set of paths
+/// that have an active filter driver. Fails closed on malformed/incomplete triples or
+/// when an expected path is missing from the output.
+pub fn parse_check_attr_filter_z(
+    stdout: &[u8],
+    expected_paths: &[&str],
+) -> Result<std::collections::HashSet<String>, String> {
+    use std::collections::HashSet;
+
+    let mut flagged = HashSet::new();
+    if stdout.is_empty() {
+        if expected_paths.is_empty() {
+            return Ok(flagged);
+        }
+        return Err(format!(
+            "Incomplete git check-attr output: expected {} entries, received 0.",
+            expected_paths.len()
+        ));
+    }
+    let Some(trimmed) = stdout.strip_suffix(&[0]) else {
+        return Err(
+            "Malformed git check-attr output: missing trailing NUL terminator.".to_string(),
+        );
+    };
+    let mut seen: usize = 0;
+    let mut parts = trimmed.split(|&b| b == 0);
+    while let Some(path_b) = parts.next() {
+        if path_b.is_empty() {
+            return Err("Malformed git check-attr output: unexpected empty path.".to_string());
+        }
+        let Some(_attr_b) = parts.next() else {
+            return Err("Malformed git check-attr output: truncated attribute name.".to_string());
+        };
+        let Some(val_b) = parts.next() else {
+            return Err("Malformed git check-attr output: truncated attribute value.".to_string());
+        };
+        seen += 1;
+        let val = String::from_utf8_lossy(val_b);
+        if !val.is_empty() && val != "unspecified" && val != "unset" {
+            flagged.insert(String::from_utf8_lossy(path_b).to_string());
         }
     }
-    false
+    if seen != expected_paths.len() {
+        return Err(format!(
+            "Incomplete git check-attr output: expected {} entries, received {seen}.",
+            expected_paths.len()
+        ));
+    }
+    Ok(flagged)
 }
 
-fn detect_file_mode(
+/// Parse NUL-delimited `git ls-files -s -z` output into a `path -> mode` map.
+/// Fails closed on malformed records.
+pub fn parse_ls_files_modes_z(
+    stdout: &[u8],
+) -> Result<std::collections::HashMap<String, String>, String> {
+    let mut modes = std::collections::HashMap::new();
+    for entry in stdout.split(|&b| b == 0) {
+        if entry.is_empty() {
+            continue;
+        }
+        let Some(tab) = entry.iter().position(|&b| b == b'\t') else {
+            return Err("Malformed git ls-files -s output: missing tab separator.".to_string());
+        };
+        let header = String::from_utf8_lossy(&entry[..tab]);
+        let path = String::from_utf8_lossy(&entry[tab + 1..]).to_string();
+        let Some(mode) = header.split_whitespace().next() else {
+            return Err("Malformed git ls-files -s output: missing mode field.".to_string());
+        };
+        if mode.len() != 6 || !mode.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(format!(
+                "Malformed git ls-files -s output: invalid mode '{mode}'."
+            ));
+        }
+        modes.insert(path, mode.to_string());
+    }
+    Ok(modes)
+}
+
+/// Verify a captured file was not removed or modified on disk during snapshot capture.
+pub fn verify_metadata_unchanged(
+    abs: &Path,
+    len_before: u64,
+    mtime_before: Option<SystemTime>,
+) -> Result<(), String> {
+    let meta_after = fs::symlink_metadata(abs)
+        .map_err(|_| "File disappeared during snapshot capture; please retry.".to_string())?;
+    if meta_after.len() != len_before || meta_after.modified().ok() != mtime_before {
+        return Err("File modified during snapshot capture; please retry.".to_string());
+    }
+    Ok(())
+}
+
+/// Batch-check Git `filter` attribute across all snapshot paths in safe 150-path chunks
+/// (prevents stdin/stdout pipe deadlock on Windows and fails closed on Git error).
+fn batch_check_unsupported_filters(
     repo_root: &Path,
+    rel_paths: &[&str],
+) -> Result<std::collections::HashSet<String>, String> {
+    use std::collections::HashSet;
+    use std::process::Stdio;
+
+    let mut flagged = HashSet::new();
+    if rel_paths.is_empty() {
+        return Ok(flagged);
+    }
+    for chunk in rel_paths.chunks(150) {
+        let mut cmd = git_readonly_cmd(repo_root);
+        cmd.args(["check-attr", "-z", "--stdin", "filter"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let mut child = cmd
+            .spawn()
+            .map_err(|e| format!("Failed launching git check-attr for snapshot: {e}"))?;
+        if let Some(mut stdin) = child.stdin.take() {
+            let mut payload = Vec::new();
+            for p in chunk {
+                payload.extend_from_slice(p.as_bytes());
+                payload.push(0);
+            }
+            stdin
+                .write_all(&payload)
+                .map_err(|e| format!("Failed writing paths to git check-attr: {e}"))?;
+        }
+        let out = child
+            .wait_with_output()
+            .map_err(|e| format!("Failed reading git check-attr output: {e}"))?;
+        if !out.status.success() {
+            return Err(format!(
+                "git check-attr failed while verifying snapshot filters: {}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            ));
+        }
+        flagged.extend(parse_check_attr_filter_z(&out.stdout, chunk)?);
+    }
+    Ok(flagged)
+}
+
+/// Batch-read Git index file modes across all snapshot paths (chunked safely for Windows CLI
+/// limits and fails closed on Git error).
+fn batch_detect_file_modes(
+    repo_root: &Path,
+    rel_paths: &[&str],
+) -> Result<std::collections::HashMap<String, String>, String> {
+    let mut modes = std::collections::HashMap::new();
+    for chunk in rel_paths.chunks(150) {
+        let mut cmd = git_readonly_cmd(repo_root);
+        cmd.args(["--literal-pathspecs", "ls-files", "-s", "-z", "--"]);
+        for p in chunk {
+            cmd.arg(p);
+        }
+        let out = cmd
+            .output()
+            .map_err(|e| format!("Failed running git ls-files for snapshot modes: {e}"))?;
+        if !out.status.success() {
+            return Err(format!(
+                "git ls-files failed while reading snapshot file modes: {}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            ));
+        }
+        modes.extend(parse_ls_files_modes_z(&out.stdout)?);
+    }
+    Ok(modes)
+}
+
+fn resolve_file_mode_from_map(
     rel_path: &str,
     meta: &fs::Metadata,
+    modes: &std::collections::HashMap<String, String>,
 ) -> Result<String, String> {
     if !meta.is_file() {
         return Err(format!(
             "Unsupported non-regular file (submodule/directory): '{rel_path}'."
         ));
     }
-    let out = Command::new("git")
-        .args([
-            "-C",
-            &repo_root.to_string_lossy(),
-            "ls-files",
-            "-s",
-            "--",
-            rel_path,
-        ])
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .output();
-    if let Ok(out) = out {
-        if out.status.success() {
-            let line = String::from_utf8_lossy(&out.stdout);
-            if let Some(mode) = line.split_whitespace().next() {
-                if mode == "160000" {
-                    return Err(format!(
-                        "Submodules (mode 160000) are not supported in snapshots: '{rel_path}'."
-                    ));
-                }
-                if mode == "120000" {
-                    return Err(format!(
-                        "Symlinks (mode 120000) are not supported in snapshots: '{rel_path}'."
-                    ));
-                }
-                if mode == "100644" || mode == "100755" {
-                    return Ok(mode.to_string());
-                }
-                return Err(format!(
-                    "Unsupported Git file mode '{mode}' for '{rel_path}'."
-                ));
-            }
+    if let Some(mode) = modes.get(rel_path) {
+        if mode == "160000" {
+            return Err(format!(
+                "Submodules (mode 160000) are not supported in snapshots: '{rel_path}'."
+            ));
         }
+        if mode == "120000" {
+            return Err(format!(
+                "Symlinks (mode 120000) are not supported in snapshots: '{rel_path}'."
+            ));
+        }
+        if mode == "100644" || mode == "100755" {
+            return Ok(mode.clone());
+        }
+        return Err(format!(
+            "Unsupported Git file mode '{mode}' for '{rel_path}'."
+        ));
     }
     Ok("100644".to_string())
 }

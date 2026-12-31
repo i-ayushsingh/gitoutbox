@@ -11,7 +11,7 @@ import {
   Layers,
   X,
 } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useAppearance } from "../../design-system/themes/themeEngine";
 import { AttemptHistorySection } from "../../features/delivery/AttemptHistorySection";
 import {
@@ -19,7 +19,13 @@ import {
   formatDeliveryModeLabel,
   formatStatusLabel,
 } from "../../features/scheduling/scheduleUtils";
-import { api, type ChangeType, type QueueItem, type Repository } from "../../lib/ipc";
+import {
+  api,
+  type ChangeType,
+  type ExecutionAttempt,
+  type QueueItem,
+  type Repository,
+} from "../../lib/ipc";
 import { cn } from "../../lib/utils";
 import { Badge, Button, IconButton, StatusIndicator, type StatusTone } from "../ui";
 
@@ -89,8 +95,18 @@ export function DeliveryInspector({
     status: string;
     detail: string;
   } | null>(null);
+  const [itemAttempts, setItemAttempts] = useState<{ itemId: number; rows: ExecutionAttempt[] }>({
+    itemId: item.id,
+    rows: [],
+  });
   const remoteResult = remoteResultState?.itemId === item.id ? remoteResultState : null;
+  const relevantAttempts = itemAttempts.itemId === item.id ? itemAttempts.rows : [];
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const handleAttemptsLoaded = useCallback(
+    (rows: ExecutionAttempt[]) => setItemAttempts({ itemId: item.id, rows }),
+    [item.id],
+  );
 
   const handleCheckRemote = async () => {
     const targetId = item.id;
@@ -131,14 +147,31 @@ export function DeliveryInspector({
   const statusLabel = formatStatusLabel(item.status);
   const isPushPending = item.status === "PushPending";
   const hasCommit = Boolean(item.commit_hash);
+  // Match relevant attempt by commit OID first (never let an unrelated historical attempt override current state).
+  const matchingAttempt = hasCommit
+    ? (relevantAttempts.find((a) => a.post_commit_head === item.commit_hash) ??
+      relevantAttempts[0] ??
+      null)
+    : null;
   const pushedOutcomeText =
-    item.status === "Completed" || item.status === "Delivered"
-      ? "Yes"
-      : isPushPending
-        ? "Unknown — verify remote or retry push"
-        : item.status === "Failed" && hasCommit
-          ? "Unknown — check remote before retrying"
-          : "No";
+    matchingAttempt?.resolution_source === "manual_override" ||
+    matchingAttempt?.push_outcome === "manual_override"
+      ? "Manually resolved (remote unverified)"
+      : matchingAttempt?.resolution_source === "remote_verified"
+        ? "Verified on remote"
+        : matchingAttempt?.push_outcome === "unknown"
+          ? "Unknown — verify remote before retrying"
+          : item.status === "Completed" || item.status === "Delivered"
+            ? hasCommit
+              ? "Local workflow completed (remote origin unrecorded)"
+              : "Completed"
+            : isPushPending
+              ? "Unknown — verify remote or retry push"
+              : item.status === "Failed" && hasCommit
+                ? "Unknown — check remote before retrying"
+                : matchingAttempt?.push_outcome === "yes"
+                  ? "Yes (see attempt history)"
+                  : "Not pushed";
   const safeNextStep = isPushPending
     ? "Commit already exists locally. Open the repository to check remote state or retry push without re-committing."
     : hasCommit
@@ -305,7 +338,7 @@ export function DeliveryInspector({
         )}
 
         {/* Execution Attempt History & Uncertain Recovery (Phase 5E) */}
-        <AttemptHistorySection itemId={item.id} />
+        <AttemptHistorySection itemId={item.id} onAttemptsLoaded={handleAttemptsLoaded} />
 
         {/* Included Files (bounded scrollable list) */}
         <div className="mt-5 border-t border-[var(--color-border-subtle)] pt-4">

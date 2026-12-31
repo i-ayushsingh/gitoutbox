@@ -410,13 +410,14 @@ pub async fn check_remote_delivery_job(
                 exact_match,
                 detail,
             } => {
-                let _ = db_cloned.update_delivery_job_status(
+                let _ = db_cloned.update_delivery_job_status_with_source(
                     job.id,
                     "completed",
                     "yes",
                     "yes",
                     Some(&oid),
                     None,
+                    Some("remote_verified"),
                 );
                 let meta = serde_json::json!({
                     "job_id": job.id,
@@ -543,13 +544,14 @@ pub async fn retry_push_delivery_job(
         );
         match outcome {
             PushOutcome::ConfirmedSuccess { detail } => {
-                let _ = db_cloned.update_delivery_job_status(
+                let _ = db_cloned.update_delivery_job_status_with_source(
                     job.id,
                     "completed",
                     "yes",
                     "yes",
                     Some(&oid),
                     None,
+                    Some("remote_verified"),
                 );
                 Ok(PushAttemptResultDto {
                     outcome: "success".to_string(),
@@ -697,13 +699,14 @@ pub async fn execute_push_existing_now(
         let outcome = push::push_explicit_commit_oid(Path::new(&repo.path), &remote, &branch, &oid);
         match outcome {
             PushOutcome::ConfirmedSuccess { detail } => {
-                let _ = db_cloned.update_delivery_job_status(
+                let _ = db_cloned.update_delivery_job_status_with_source(
                     job.id,
                     "completed",
                     "yes",
                     "yes",
                     Some(&oid),
                     None,
+                    Some("remote_verified"),
                 );
                 Ok(PushAttemptResultDto {
                     outcome: "success".to_string(),

@@ -25,6 +25,7 @@ pub struct ExecutionAttempt {
     pub error_code: Option<String>,
     pub sanitized_error: Option<String>,
     pub recovery_hint: Option<String>,
+    pub resolution_source: Option<String>,
     pub created_at: i64,
     pub updated_at: i64,
 }
@@ -63,13 +64,14 @@ fn map_attempt(r: &rusqlite::Row<'_>) -> rusqlite::Result<ExecutionAttempt> {
         recovery_hint: r.get(17)?,
         created_at: r.get(18)?,
         updated_at: r.get(19)?,
+        resolution_source: r.get(20)?,
     })
 }
 
 const SELECT_COLS: &str = "id, idempotency_key, queue_item_id, delivery_job_id, repository_id,
     target_branch, snapshot_id, snapshot_revision, expected_parent_head, expected_commit_tree,
     pre_commit_head, post_commit_head, phase, commit_outcome, push_outcome,
-    error_code, sanitized_error, recovery_hint, created_at, updated_at";
+    error_code, sanitized_error, recovery_hint, created_at, updated_at, resolution_source";
 
 impl Db {
     /// Insert a new execution attempt in `preflight` phase.
@@ -169,6 +171,32 @@ impl Db {
         sanitized_error: Option<&str>,
         recovery_hint: Option<&str>,
     ) -> rusqlite::Result<()> {
+        self.finish_attempt_with_source(
+            attempt_id,
+            phase,
+            commit_outcome,
+            push_outcome,
+            post_commit_head,
+            error_code,
+            sanitized_error,
+            recovery_hint,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn finish_attempt_with_source(
+        &self,
+        attempt_id: i64,
+        phase: &str,
+        commit_outcome: &str,
+        push_outcome: &str,
+        post_commit_head: Option<&str>,
+        error_code: Option<&str>,
+        sanitized_error: Option<&str>,
+        recovery_hint: Option<&str>,
+        resolution_source: Option<&str>,
+    ) -> rusqlite::Result<()> {
         let conn = self.conn()?;
         conn.execute(
             "UPDATE execution_attempts
@@ -179,8 +207,9 @@ impl Db {
                  error_code = ?5,
                  sanitized_error = ?6,
                  recovery_hint = ?7,
-                 updated_at = ?8
-             WHERE id = ?9",
+                 resolution_source = COALESCE(?8, resolution_source),
+                 updated_at = ?9
+             WHERE id = ?10",
             (
                 phase,
                 commit_outcome,
@@ -189,6 +218,7 @@ impl Db {
                 error_code,
                 sanitized_error,
                 recovery_hint,
+                resolution_source,
                 now_secs(),
                 attempt_id,
             ),
@@ -247,6 +277,16 @@ impl Db {
         let conn = self.conn()?;
         conn.query_row(
             "SELECT COUNT(*) FROM execution_attempts WHERE phase IN ('uncertain', 'committing', 'pushing')",
+            [],
+            |r| r.get(0),
+        )
+    }
+
+    /// Count execution attempts resolved via explicit manual override (unverified remote outcome).
+    pub fn count_manual_override_attempts(&self) -> rusqlite::Result<i64> {
+        let conn = self.conn()?;
+        conn.query_row(
+            "SELECT COUNT(*) FROM execution_attempts WHERE resolution_source = 'manual_override'",
             [],
             |r| r.get(0),
         )

@@ -23,6 +23,7 @@ pub struct DeliveryJob {
     pub timezone: Option<String>,
     pub commit_outcome: String,
     pub push_outcome: String,
+    pub resolution_source: Option<String>,
     pub last_error: Option<String>,
     pub retry_count: i64,
     pub created_at: i64,
@@ -46,7 +47,7 @@ pub struct BulkRescheduleResult {
 const JOB_COLS: &str = "id, idempotency_key, job_kind, repository_id, queue_item_id,
     depends_on_job_id, target_branch, remote_name, remote_url_sanitized, target_commit_oid,
     status, scheduled_time, schedule_kind, timezone, commit_outcome, push_outcome,
-    last_error, retry_count, created_at, updated_at";
+    last_error, retry_count, created_at, updated_at, resolution_source";
 
 fn map_job(r: &rusqlite::Row<'_>) -> rusqlite::Result<DeliveryJob> {
     Ok(DeliveryJob {
@@ -70,6 +71,7 @@ fn map_job(r: &rusqlite::Row<'_>) -> rusqlite::Result<DeliveryJob> {
         retry_count: r.get(17)?,
         created_at: r.get(18)?,
         updated_at: r.get(19)?,
+        resolution_source: r.get(20)?,
     })
 }
 
@@ -451,6 +453,28 @@ impl Db {
         target_commit_oid: Option<&str>,
         last_error: Option<&str>,
     ) -> rusqlite::Result<()> {
+        self.update_delivery_job_status_with_source(
+            job_id,
+            status,
+            commit_outcome,
+            push_outcome,
+            target_commit_oid,
+            last_error,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn update_delivery_job_status_with_source(
+        &self,
+        job_id: i64,
+        status: &str,
+        commit_outcome: &str,
+        push_outcome: &str,
+        target_commit_oid: Option<&str>,
+        last_error: Option<&str>,
+        resolution_source: Option<&str>,
+    ) -> rusqlite::Result<()> {
         let conn = self.conn()?;
         conn.execute(
             "UPDATE delivery_jobs
@@ -459,14 +483,16 @@ impl Db {
                  push_outcome = ?3,
                  target_commit_oid = COALESCE(?4, target_commit_oid),
                  last_error = ?5,
-                 updated_at = ?6
-             WHERE id = ?7",
+                 resolution_source = COALESCE(?6, resolution_source),
+                 updated_at = ?7
+             WHERE id = ?8",
             (
                 status,
                 commit_outcome,
                 push_outcome,
                 target_commit_oid,
                 last_error,
+                resolution_source,
                 now_secs(),
                 job_id,
             ),

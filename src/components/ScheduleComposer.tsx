@@ -433,17 +433,25 @@ export function ScheduleComposer({
 
   const summary = useMemo(() => {
     if (preview.length === 0) return null;
-    const times = preview.map((p) => p.scheduled_time).sort((a, b) => a - b);
-    const first = times[0];
-    const last = times[times.length - 1];
-    const dayKeys = new Set(times.map((t) => formatLocalDateKey(new Date(t * 1000))));
+    const commitTimes = preview.map((p) => p.scheduled_time).sort((a, b) => a - b);
+    const hasPush = deliveryOp !== "default";
+    const pushTs = hasPush
+      ? commitTimes[commitTimes.length - 1] + Math.max(0, pushTimeOffsetMins) * 60
+      : null;
+    const allTimes = pushTs != null ? [...commitTimes, pushTs] : commitTimes;
+    const first = allTimes[0];
+    const last = allTimes[allTimes.length - 1];
+    const dayKeys = new Set(allTimes.map((t) => formatLocalDateKey(new Date(t * 1000))));
     return {
       first,
       last,
-      duration: last - first,
+      duration: Math.max(0, last - first),
       dayCount: dayKeys.size,
+      commitCount: preview.length,
+      hasPush,
+      pushTs,
     };
-  }, [preview]);
+  }, [preview, deliveryOp, pushTimeOffsetMins]);
 
   const isPreviewFresh = previewSignature === currentSignature;
   const canConfirm =
@@ -1120,9 +1128,13 @@ export function ScheduleComposer({
             </div>
           </div>
           <div>
-            <span className="text-[var(--color-tertiary)]">Deliveries</span>
+            <span className="text-[var(--color-tertiary)]">
+              {summary.hasPush ? "Operations" : "Deliveries"}
+            </span>
             <div className="font-[family-name:var(--font-mono)] text-[var(--color-text)] tabular-nums">
-              {preview.length}
+              {summary.hasPush
+                ? `${summary.commitCount} commit${summary.commitCount === 1 ? "" : "s"} + 1 push`
+                : preview.length}
             </div>
           </div>
         </div>
@@ -1538,7 +1550,9 @@ export function ScheduleComposer({
         <footer className="flex shrink-0 items-center justify-between gap-3 border-t border-[var(--color-border-subtle)] bg-[var(--color-surface)] px-5 py-3">
           <span className="text-[12px] text-[var(--color-secondary)]">
             {summary
-              ? `${preview.length} deliveries · ${formatDuration(summary.duration)} across ${summary.dayCount} day${summary.dayCount === 1 ? "" : "s"}`
+              ? summary.hasPush
+                ? `${summary.commitCount} commit${summary.commitCount === 1 ? "" : "s"} + 1 push · ${formatDuration(summary.duration)} across ${summary.dayCount} day${summary.dayCount === 1 ? "" : "s"}`
+                : `${preview.length} deliveries · ${formatDuration(summary.duration)} across ${summary.dayCount} day${summary.dayCount === 1 ? "" : "s"}`
               : previewError
                 ? "Fix configuration to preview schedule"
                 : "Computing schedule preview…"}

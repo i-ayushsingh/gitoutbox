@@ -13,6 +13,7 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 [features]
 default = []
 test-isolation = []
+qa-native = ["test-isolation", "tauri/custom-protocol"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }

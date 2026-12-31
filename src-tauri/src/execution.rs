@@ -1365,71 +1365,78 @@ pub fn resolve_uncertain_attempt_with_override(
                     .map(|jid| db.has_verified_remote_check_for_job(jid, hash))
                     .unwrap_or(false);
 
-            let (source_tag, event_type, resolution_text, metadata_json) = if remotely_verified {
-                let meta = serde_json::json!({
-                    "resolution_source": "remote_verified",
-                    "attempt_id": attempt.id,
-                    "queue_item_id": attempt.queue_item_id,
-                    "delivery_job_id": attempt.delivery_job_id,
-                    "commit_hash": hash,
-                    "timestamp": crate::now_secs(),
-                })
-                .to_string();
-                (
-                    "remote_verified",
-                    "remote_verified_resolution",
-                    format!(
-                        "Resolution (remote_verified): Remote check confirmed commit {hash} is present."
-                    ),
-                    meta,
-                )
-            } else {
-                // Phase 7C approved product decision: allow explicit manual resolution ONLY
-                // with explicit confirmation + non-empty typed reason + durable audit evidence.
-                let clean_reason = manual_override_reason
-                    .map(str::trim)
-                    .filter(|r| r.len() >= 3)
-                    .ok_or_else(|| {
-                        "MANUAL_OVERRIDE_REQUIRED: Remote verification has not confirmed this commit. Run Check remote first, or provide an explicit manual override with a reason (at least 3 characters)."
-                            .to_string()
-                    })?;
-                if !manual_override {
-                    return Err(
-                        "MANUAL_OVERRIDE_REQUIRED: Explicit manual override confirmation is required because remote verification has not confirmed this commit."
-                            .to_string(),
-                    );
-                }
-                let sanitized_reason = gitoutbox_core::git::sanitize(clean_reason);
-                let meta = serde_json::json!({
-                    "resolution_source": "manual_override",
-                    "attempt_id": attempt.id,
-                    "queue_item_id": attempt.queue_item_id,
-                    "delivery_job_id": attempt.delivery_job_id,
-                    "commit_hash": hash,
-                    "reason": sanitized_reason,
-                    "original_error": attempt.sanitized_error,
-                    "timestamp": crate::now_secs(),
-                })
-                .to_string();
-                (
-                    "manual_override",
-                    "manual_push_override",
-                    format!(
-                        "Resolution (manual_override): Manually marked commit {hash} pushed without confirmed remote match. Reason: {sanitized_reason}"
-                    ),
-                    meta,
-                )
-            };
+            let (source_tag, event_type, push_outcome_val, resolution_text, metadata_json) =
+                if remotely_verified {
+                    let meta = serde_json::json!({
+                        "resolution_source": "remote_verified",
+                        "attempt_id": attempt.id,
+                        "queue_item_id": attempt.queue_item_id,
+                        "delivery_job_id": attempt.delivery_job_id,
+                        "commit_hash": hash,
+                        "timestamp": crate::now_secs(),
+                    })
+                    .to_string();
+                    (
+                        "remote_verified",
+                        "remote_verified_resolution",
+                        "yes",
+                        format!("Remote check confirmed commit {hash} is present."),
+                        meta,
+                    )
+                } else {
+                    // Phase 7C/8B approved product decision (QA8-01): separate local workflow
+                    // completion from verified remote evidence. Never write push_outcome = "yes"
+                    // for an unverified manual resolution!
+                    let clean_reason = manual_override_reason
+                        .map(str::trim)
+                        .filter(|r| r.len() >= 3)
+                        .ok_or_else(|| {
+                            "MANUAL_OVERRIDE_REQUIRED: Remote verification has not confirmed this commit. Run Check remote first, or provide an explicit manual resolution with a reason (at least 3 characters)."
+                                .to_string()
+                        })?;
+                    if !manual_override {
+                        return Err(
+                            "MANUAL_OVERRIDE_REQUIRED: Explicit manual resolution confirmation is required because remote verification has not confirmed this commit."
+                                .to_string(),
+                        );
+                    }
+                    let sanitized_reason = gitoutbox_core::git::sanitize(clean_reason);
+                    let meta = serde_json::json!({
+                        "resolution_source": "manual_override",
+                        "attempt_id": attempt.id,
+                        "queue_item_id": attempt.queue_item_id,
+                        "delivery_job_id": attempt.delivery_job_id,
+                        "commit_hash": hash,
+                        "reason": sanitized_reason,
+                        "original_error": attempt.sanitized_error,
+                        "timestamp": crate::now_secs(),
+                    })
+                    .to_string();
+                    (
+                        "manual_override",
+                        "manual_push_override",
+                        "manual_override",
+                        format!(
+                            "Manually resolved commit {hash} without confirmed remote match. Reason: {sanitized_reason}"
+                        ),
+                        meta,
+                    )
+                };
 
             let note = preserve_history(&resolution_text);
-            db.finish_attempt(
+            db.finish_attempt_with_source(
                 attempt_id,
                 "completed",
                 "yes",
-                "yes",
+                push_outcome_val,
                 Some(hash),
                 attempt.error_code.as_deref(),
                 Some(&note),
+                Some(if source_tag == "manual_override" {
+                    "Manually resolved without remote verification."
+                } else {
+                    "Verified present on remote."
+                }),
                 Some(source_tag),
             )
             .map_err(|e| e.to_string())?;
@@ -1449,13 +1456,14 @@ pub fn resolve_uncertain_attempt_with_override(
                 let _ = db.complete_execution(item_id, hash);
             }
             if let Some(job_id) = attempt.delivery_job_id {
-                let _ = db.update_delivery_job_status(
+                let _ = db.update_delivery_job_status_with_source(
                     job_id,
                     "completed",
                     "yes",
-                    "yes",
+                    push_outcome_val,
                     Some(hash),
                     Some(&resolution_text),
+                    Some(source_tag),
                 );
             }
             Ok(())

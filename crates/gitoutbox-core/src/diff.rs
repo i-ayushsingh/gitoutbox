@@ -198,18 +198,6 @@ fn reject_symlink_or_junction(repo_root: &Path, rel_path: &str) -> Result<(), St
     Ok(())
 }
 
-/// Return true if HEAD resolves to a commit (false on unborn repositories).
-fn has_head_commit(repo_root: &Path) -> bool {
-    run_git_readonly_bounded(
-        repo_root,
-        &["rev-parse", "--verify", "--quiet", "HEAD"],
-        Duration::from_secs(5),
-        1024,
-    )
-    .map(|o| o.success)
-    .unwrap_or(false)
-}
-
 /// Detect line ending style strictly from unified-diff content lines (`+`, `-`, ` `),
 /// ignoring LF-terminated Git diff header lines (`@@`, `---`, `+++`, `diff --git`).
 fn detect_diff_content_line_ending(raw_diff: &str) -> &'static str {
@@ -319,8 +307,9 @@ pub fn inspect_file_diff(
         );
     }
 
-    // 2. Match against live repository status so stale/unrelated paths fail cleanly.
-    let status_entries = match git::get_status(repo_root) {
+    // 2. Match against live repository status + HEAD presence in a SINGLE Git invocation
+    //    (eliminates the separate `rev-parse HEAD` spawn while preserving full rename detection).
+    let (status_entries, has_head) = match git::get_status_with_head(repo_root) {
         Ok(s) => s,
         Err(e) => {
             return FileDiff::non_ok(
@@ -376,7 +365,7 @@ pub fn inspect_file_diff(
     match entry.change_type {
         ChangeType::Untracked => preview_untracked(&resolved, entry),
         ChangeType::Modified | ChangeType::Deleted | ChangeType::Renamed => {
-            preview_tracked(repo_root, entry, requested_source)
+            preview_tracked(repo_root, entry, has_head, requested_source)
         }
     }
 }
@@ -585,9 +574,9 @@ fn preview_untracked(resolved: &Path, entry: &Change) -> FileDiff {
 fn preview_tracked(
     repo_root: &Path,
     entry: &Change,
+    has_head: bool,
     requested_source: Option<DiffSource>,
 ) -> FileDiff {
-    let has_head = has_head_commit(repo_root);
     let effective_source = match requested_source {
         Some(DiffSource::IndexVsHead) => DiffSource::IndexVsHead,
         Some(DiffSource::WorktreeVsHead) if has_head => DiffSource::WorktreeVsHead,
@@ -694,7 +683,7 @@ fn preview_tracked(
     // If diff is empty against the chosen baseline (e.g., staged-only vs worktree),
     // try comparing index vs HEAD when caller didn't explicitly lock the source.
     if out.stdout.is_empty() && requested_source.is_none() && entry.staged {
-        return preview_tracked(repo_root, entry, Some(DiffSource::IndexVsHead));
+        return preview_tracked(repo_root, entry, has_head, Some(DiffSource::IndexVsHead));
     }
 
     let raw_text = match String::from_utf8(out.stdout) {

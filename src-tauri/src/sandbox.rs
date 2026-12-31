@@ -12,11 +12,74 @@ use crate::error::{AppError, AppResult};
 
 pub const SANDBOX_ENV_VAR: &str = "GITOUTBOX_TEST_APP_DATA_DIR";
 pub const SANDBOX_MARKER_FILE: &str = ".gitoutbox-test-sandbox";
+pub const APP_IDENTIFIER: &str = "app.gitoutbox.desktop";
 
 /// Returns `true` when this binary is compiled with test-isolation support.
 #[inline]
 pub fn sandbox_feature_enabled() -> bool {
     cfg!(any(debug_assertions, feature = "test-isolation"))
+}
+
+/// Returns `true` when this binary is a dedicated `qa-native` artifact that
+/// strictly requires a validated `GITOUTBOX_TEST_APP_DATA_DIR` on every launch.
+#[inline]
+pub fn sandbox_required() -> bool {
+    cfg!(feature = "qa-native")
+}
+
+/// Returns `true` when this binary embeds the bundled frontend via `qa-native`.
+#[inline]
+pub fn custom_protocol_enabled() -> bool {
+    cfg!(feature = "qa-native")
+}
+
+/// Machine-readable compile-time build identity emitted by `--gitoutbox-build-info`.
+/// Used by QA launchers and E2E harnesses to fail closed on wrong or stale artifacts
+/// before starting any WebView2, SQLite, or repository workflow.
+pub fn build_info_json() -> String {
+    let profile = if cfg!(debug_assertions) {
+        "debug"
+    } else {
+        "release"
+    };
+    format!(
+        "{{\"name\":\"gitoutbox\",\"version\":\"{}\",\"profile\":\"{profile}\",\"test_isolation\":{},\"custom_protocol\":{},\"require_sandbox\":{},\"schema_version\":{}}}",
+        env!("CARGO_PKG_VERSION"),
+        sandbox_feature_enabled(),
+        custom_protocol_enabled(),
+        sandbox_required(),
+        crate::db::migrations::CURRENT_SCHEMA_VERSION,
+    )
+}
+
+/// Best-effort production app data directory resolved before Tauri initializes
+/// plugins or WebView2, so preflight validation rejects overlapping paths immediately.
+pub fn production_app_data_dir_hint() -> Option<PathBuf> {
+    #[cfg(windows)]
+    {
+        std::env::var_os("APPDATA").map(|base| PathBuf::from(base).join(APP_IDENTIFIER))
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::env::var_os("HOME").map(|home| {
+            PathBuf::from(home)
+                .join("Library")
+                .join("Application Support")
+                .join(APP_IDENTIFIER)
+        })
+    }
+    #[cfg(all(not(windows), not(target_os = "macos")))]
+    {
+        if let Some(xdg) = std::env::var_os("XDG_DATA_HOME").filter(|s| !s.is_empty()) {
+            return Some(PathBuf::from(xdg).join(APP_IDENTIFIER));
+        }
+        std::env::var_os("HOME").map(|home| {
+            PathBuf::from(home)
+                .join(".local")
+                .join("share")
+                .join(APP_IDENTIFIER)
+        })
+    }
 }
 
 /// Validates a candidate sandbox directory against production storage boundaries.
@@ -105,12 +168,34 @@ pub fn validate_sandbox_path(raw: &str, production_dir: Option<&Path>) -> AppRes
 }
 
 /// Returns the validated sandbox override directory if active in this build.
-/// Always returns `Ok(None)` in release builds without `test-isolation`.
-#[cfg(any(debug_assertions, feature = "test-isolation"))]
+/// - Dedicated `qa-native` builds ALWAYS require a valid sandbox and fail closed if unset/empty.
+/// - Debug / `test-isolation` builds validate when set and return `Ok(None)` when unset.
+/// - Release builds without `test-isolation` always return `Ok(None)`.
+#[cfg(feature = "qa-native")]
+pub fn active_sandbox_dir(production_dir: Option<&Path>) -> AppResult<Option<PathBuf>> {
+    match std::env::var(SANDBOX_ENV_VAR) {
+        Ok(val) => validate_sandbox_path(&val, production_dir).map(Some),
+        Err(_) => Err(AppError::validation(
+            "SANDBOX_REQUIRED",
+            "This dedicated qa-native binary requires GITOUTBOX_TEST_APP_DATA_DIR and refuses to access production storage.",
+            "Launch through tools/launch-sandbox.ps1 or tools/qa-native-e2e.mjs with a disposable temp directory.",
+        )),
+    }
+}
+
+#[cfg(all(
+    any(debug_assertions, feature = "test-isolation"),
+    not(feature = "qa-native")
+))]
 pub fn active_sandbox_dir(production_dir: Option<&Path>) -> AppResult<Option<PathBuf>> {
     match std::env::var(SANDBOX_ENV_VAR) {
         Ok(val) if !val.trim().is_empty() => validate_sandbox_path(&val, production_dir).map(Some),
-        _ => Ok(None),
+        Ok(_) => Err(AppError::validation(
+            "INVALID_SANDBOX_DIR",
+            "GITOUTBOX_TEST_APP_DATA_DIR is set but empty.",
+            "Provide an absolute temp directory or unset the variable.",
+        )),
+        Err(_) => Ok(None),
     }
 }
 
@@ -200,5 +285,20 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&valid);
         let _ = std::fs::remove_dir_all(&prod);
+    }
+
+    #[test]
+    fn build_info_json_is_valid_and_reports_schema() {
+        let raw = build_info_json();
+        let parsed: serde_json::Value = serde_json::from_str(&raw).expect("valid build info json");
+        assert_eq!(parsed["name"], "gitoutbox");
+        assert_eq!(parsed["version"], env!("CARGO_PKG_VERSION"));
+        assert_eq!(
+            parsed["schema_version"],
+            crate::db::migrations::CURRENT_SCHEMA_VERSION
+        );
+        assert_eq!(parsed["require_sandbox"], sandbox_required());
+        assert_eq!(parsed["test_isolation"], sandbox_feature_enabled());
+        assert!(production_app_data_dir_hint().is_some());
     }
 }

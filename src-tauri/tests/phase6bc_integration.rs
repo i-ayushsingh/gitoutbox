@@ -57,12 +57,12 @@ fn v8_to_v9_migration_preserves_existing_rules_as_fifo_and_creates_pinning_table
     assert_eq!(rules[0].consumption_mode, "fifo");
     assert_eq!(rules[0].status, "active");
 
-    // Re-opening must be idempotent at CURRENT_SCHEMA_VERSION = 9.
+    // Re-opening must be idempotent at CURRENT_SCHEMA_VERSION.
     let conn = db.conn().unwrap();
     let v: i64 = conn
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(v, 9);
+    assert_eq!(v, migrations::CURRENT_SCHEMA_VERSION);
     let table_exists: i64 = conn
         .query_row(
             "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='recurring_rule_drafts'",

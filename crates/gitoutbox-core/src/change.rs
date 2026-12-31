@@ -50,8 +50,16 @@ impl Change {
 /// - `! <path>`                     ignored (dropped)
 /// - `# ...`                        header (dropped)
 pub fn parse_status(raw: &[u8]) -> Vec<Change> {
+    parse_status_with_head(raw).0
+}
+
+/// Parse `git status --porcelain=v2 [--branch] -z`, returning `(changes, has_head_commit)`.
+/// When `# branch.oid (initial)` is present, `has_head_commit` is `Some(false)`;
+/// when `# branch.oid <oid>` is present, `has_head_commit` is `Some(true)`.
+pub fn parse_status_with_head(raw: &[u8]) -> (Vec<Change>, Option<bool>) {
     let mut fields = raw.split(|&b| b == 0).peekable();
     let mut out = Vec::new();
+    let mut has_head = None;
 
     while let Some(field) = fields.next() {
         if field.is_empty() {
@@ -60,7 +68,11 @@ pub fn parse_status(raw: &[u8]) -> Vec<Change> {
         let s = String::from_utf8_lossy(field).into_owned();
 
         match s.as_bytes()[0] {
-            b'#' => {} // branch/header line
+            b'#' => {
+                if let Some(oid) = s.strip_prefix("# branch.oid ") {
+                    has_head = Some(oid.trim() != "(initial)");
+                }
+            }
             b'!' => {} // ignored
             b'?' => {
                 // "? path"
@@ -90,7 +102,7 @@ pub fn parse_status(raw: &[u8]) -> Vec<Change> {
             _ => {}
         }
     }
-    out
+    (out, has_head)
 }
 
 /// Ordinary entry: `1 <XY> <sub> <mH> <mI> <mW> <hH> <hI> <path>`

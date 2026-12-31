@@ -30,9 +30,10 @@ pub struct ResolvedOccurrence {
     pub dst_explanation: Option<String>,
 }
 
-/// Resolve a local calendar date + wall time to a UTC Unix timestamp using OS timezone rules.
-/// Explicitly flags DST spring-forward gaps and fall-back overlaps.
-pub fn resolve_local_datetime(
+/// Resolve a calendar date + wall time in an arbitrary `TimeZone`.
+/// Allows deterministic DST gap/overlap testing independent of the host OS timezone.
+pub fn resolve_local_datetime_in_tz<Tz: TimeZone>(
+    tz: &Tz,
     date: SimpleDate,
     hour: u32,
     minute: u32,
@@ -43,7 +44,7 @@ pub fn resolve_local_datetime(
         .and_hms_opt(hour, minute, 0)
         .ok_or_else(|| format!("Invalid local time: {hour:02}:{minute:02}"))?;
 
-    match Local.from_local_datetime(&naive_dt) {
+    match tz.from_local_datetime(&naive_dt) {
         LocalResult::Single(dt) => Ok((dt.timestamp(), None, None)),
         LocalResult::Ambiguous(first, _second) => Ok((
             first.timestamp(),
@@ -57,7 +58,7 @@ pub fn resolve_local_datetime(
             // DST spring-forward gap: advance minute-by-minute up to 3 hours to first valid local instant.
             for offset_min in 1..=180 {
                 let candidate = naive_dt + chrono::Duration::minutes(offset_min);
-                if let LocalResult::Single(dt) = Local.from_local_datetime(&candidate) {
+                if let LocalResult::Single(dt) = tz.from_local_datetime(&candidate) {
                     return Ok((
                         dt.timestamp(),
                         Some("gap_adjusted".to_string()),
@@ -75,6 +76,16 @@ pub fn resolve_local_datetime(
             ))
         }
     }
+}
+
+/// Resolve a local calendar date + wall time to a UTC Unix timestamp using OS timezone rules.
+/// Explicitly flags DST spring-forward gaps and fall-back overlaps.
+pub fn resolve_local_datetime(
+    date: SimpleDate,
+    hour: u32,
+    minute: u32,
+) -> Result<(i64, Option<String>, Option<String>), String> {
+    resolve_local_datetime_in_tz(&Local, date, hour, minute)
 }
 
 /// Preview upcoming occurrences for a recurring rule without mutating SQLite.

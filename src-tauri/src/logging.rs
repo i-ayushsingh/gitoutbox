@@ -249,6 +249,7 @@ pub struct DiagnosticsBundle {
     pub push_pending_jobs: i64,
     pub uncertain_jobs: i64,
     pub uncertain_attempts: i64,
+    pub manual_override_resolutions: i64,
     pub snapshot_bytes: i64,
     pub snapshot_blobs: i64,
     pub recurring_rules: i64,
@@ -262,6 +263,7 @@ pub fn build_diagnostics_bundle(db: &Db, scheduler_paused: bool) -> DiagnosticsB
     let (scheduled_jobs, running_jobs, push_pending_jobs, uncertain_jobs) =
         db.delivery_job_shutdown_counts().unwrap_or((0, 0, 0, 0));
     let uncertain_attempts = db.count_uncertain_attempts().unwrap_or(0);
+    let manual_override_resolutions = db.count_manual_override_attempts().unwrap_or(0);
     let snap = db.get_snapshot_storage_usage().ok();
     let recurring_rules = db
         .list_recurring_rules(None)
@@ -281,6 +283,7 @@ pub fn build_diagnostics_bundle(db: &Db, scheduler_paused: bool) -> DiagnosticsB
         push_pending_jobs,
         uncertain_jobs,
         uncertain_attempts,
+        manual_override_resolutions,
         snapshot_bytes: snap.as_ref().map(|s| s.total_bytes as i64).unwrap_or(0),
         snapshot_blobs: snap.as_ref().map(|s| s.unique_blob_count as i64).unwrap_or(0),
         recurring_rules,

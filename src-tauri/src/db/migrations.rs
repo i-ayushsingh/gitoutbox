@@ -5,7 +5,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use rusqlite::Connection;
 
-pub const CURRENT_SCHEMA_VERSION: i64 = 9;
+pub const CURRENT_SCHEMA_VERSION: i64 = 10;
 
 /// Create a crash-consistent online SQLite backup via `VACUUM INTO` (includes committed WAL).
 /// Verifies the backup file with `PRAGMA quick_check` before returning its path.
@@ -142,6 +142,9 @@ pub fn migrate_up_to(conn: &Connection, target_version: i64) -> rusqlite::Result
         }
         if version < 9 && target_version >= 9 {
             migrate_v9(conn)?;
+        }
+        if version < 10 && target_version >= 10 {
+            migrate_v10(conn)?;
         }
         conn.pragma_update(None, "user_version", target_version)
     })();
@@ -421,6 +424,46 @@ fn migrate_v9(conn: &Connection) -> rusqlite::Result<()> {
 
          CREATE INDEX IF NOT EXISTS idx_recurring_rule_drafts_rule ON recurring_rule_drafts(rule_id, position);
          CREATE INDEX IF NOT EXISTS idx_recurring_rule_drafts_item ON recurring_rule_drafts(queue_item_id);",
+    )
+}
+
+/// V10 migration: durable `resolution_source` provenance for execution attempts and delivery jobs (QA8-01).
+/// Backfills strictly from reliable structured audit evidence — never fabricates provenance for
+/// historical rows whose verification origin cannot be established.
+fn migrate_v10(conn: &Connection) -> rusqlite::Result<()> {
+    conn.execute_batch(
+        "ALTER TABLE execution_attempts ADD COLUMN resolution_source TEXT;
+         ALTER TABLE delivery_jobs ADD COLUMN resolution_source TEXT;
+
+         UPDATE execution_attempts
+         SET resolution_source = 'manual_override',
+             push_outcome = 'manual_override'
+         WHERE recovery_hint = 'manual_override'
+            OR EXISTS (
+                SELECT 1 FROM activity_events ae
+                WHERE ae.event_type = 'manual_push_override'
+                  AND ae.metadata IS NOT NULL
+                  AND ae.metadata LIKE '%\"attempt_id\":' || execution_attempts.id || '%'
+            );
+
+         UPDATE execution_attempts
+         SET resolution_source = 'remote_verified'
+         WHERE resolution_source IS NULL
+           AND (
+               recovery_hint = 'remote_verified'
+               OR EXISTS (
+                   SELECT 1 FROM activity_events ae
+                   WHERE ae.event_type = 'remote_verified_resolution'
+                     AND ae.metadata IS NOT NULL
+                     AND ae.metadata LIKE '%\"attempt_id\":' || execution_attempts.id || '%'
+               )
+           );
+
+         UPDATE delivery_jobs
+         SET resolution_source = 'manual_override',
+             push_outcome = 'manual_override'
+         WHERE status = 'completed'
+           AND last_error LIKE '%manual_override%';",
     )
 }
 

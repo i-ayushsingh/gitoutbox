@@ -1,5 +1,5 @@
 import { AlertTriangle, CheckCircle2, History, Loader2, ShieldAlert } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -41,8 +41,29 @@ function phaseBadge(phase: string): {
   }
 }
 
-export function AttemptHistorySection({ itemId }: { itemId: number }) {
+function formatPushOutcome(pushOutcome: string, resolutionSource?: string | null): string {
+  if (resolutionSource === "manual_override" || pushOutcome === "manual_override") {
+    return "Manual (unverified)";
+  }
+  if (resolutionSource === "remote_verified" || pushOutcome === "yes") {
+    return "Verified on remote";
+  }
+  if (pushOutcome === "unknown") return "Unknown";
+  return "Not pushed";
+}
+
+export function AttemptHistorySection({
+  itemId,
+  onAttemptsLoaded,
+}: {
+  itemId: number;
+  onAttemptsLoaded?: (attempts: ExecutionAttempt[]) => void;
+}) {
   const [attempts, setAttempts] = useState<ExecutionAttempt[]>([]);
+  const onAttemptsLoadedRef = useRef(onAttemptsLoaded);
+  useEffect(() => {
+    onAttemptsLoadedRef.current = onAttemptsLoaded;
+  }, [onAttemptsLoaded]);
   const [loading, setLoading] = useState(true);
   const [busyId, setBusyId] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -63,8 +84,14 @@ export function AttemptHistorySection({ itemId }: { itemId: number }) {
     setError(null);
     api
       .getExecutionAttempts(itemId, undefined, 10)
-      .then((res) => setAttempts(res))
-      .catch(() => setAttempts([]))
+      .then((res) => {
+        setAttempts(res);
+        onAttemptsLoadedRef.current?.(res);
+      })
+      .catch(() => {
+        setAttempts([]);
+        onAttemptsLoadedRef.current?.([]);
+      })
       .finally(() => setLoading(false));
   }, [itemId]);
 
@@ -155,12 +182,14 @@ export function AttemptHistorySection({ itemId }: { itemId: number }) {
           const st = phaseBadge(a.phase);
           const hasConfirmedCommit = a.commit_outcome === "yes" || Boolean(a.post_commit_head);
           const isManualOverride =
-            a.recovery_hint === "manual_override" ||
-            Boolean(a.sanitized_error?.includes("manual_override"));
+            a.resolution_source === "manual_override" ||
+            a.push_outcome === "manual_override" ||
+            a.recovery_hint === "manual_override";
           const isRemoteVerified =
-            a.recovery_hint === "remote_verified" ||
-            remoteStatus[a.id] === "present" ||
-            Boolean(a.sanitized_error?.includes("remote_verified"));
+            !isManualOverride &&
+            (a.resolution_source === "remote_verified" ||
+              a.recovery_hint === "remote_verified" ||
+              remoteStatus[a.id] === "present");
           const isInconclusive = remoteStatus[a.id] === "unconfirmed";
           return (
             <li
@@ -188,7 +217,7 @@ export function AttemptHistorySection({ itemId }: { itemId: number }) {
               </div>
               <div className="mt-1 flex flex-wrap gap-x-3 gap-y-0.5 font-[family-name:var(--font-mono)] text-[10px] text-[var(--color-tertiary)]">
                 <span>Commit: {a.commit_outcome}</span>
-                <span>Pushed: {a.push_outcome}</span>
+                <span>Pushed: {formatPushOutcome(a.push_outcome, a.resolution_source)}</span>
                 {a.post_commit_head && <span>OID {a.post_commit_head.slice(0, 8)}</span>}
               </div>
               {a.sanitized_error && (
@@ -270,10 +299,10 @@ export function AttemptHistorySection({ itemId }: { itemId: number }) {
                             requiresOverride: !isRemoteVerified,
                             title: isRemoteVerified
                               ? "Complete remotely verified delivery?"
-                              : "Manual resolution — mark pushed without remote match?",
+                              : "Resolve without remote verification?",
                             description: isRemoteVerified
                               ? `Remote verification confirmed commit ${a.post_commit_head?.slice(0, 10)}. This marks delivery complete without pushing again.`
-                              : `Remote verification has NOT confirmed commit ${a.post_commit_head?.slice(0, 10)} on the remote branch. Marking this pushed records a permanent manual_override audit entry without triggering any commit or push.`,
+                              : `Remote verification has NOT confirmed commit ${a.post_commit_head?.slice(0, 10)} on the remote branch. Marking this delivery resolved completes the local workflow without verifying the remote or triggering any commit or push.`,
                           });
                         }}
                       >
@@ -316,7 +345,7 @@ export function AttemptHistorySection({ itemId }: { itemId: number }) {
             <div className="space-y-3 px-1 py-2 text-[12px]">
               <label className="block space-y-1">
                 <span className="text-[11px] font-medium text-[var(--color-secondary)]">
-                  Audit reason (required, stored permanently in manual_override history)
+                  Audit reason (required, saved permanently in activity history)
                 </span>
                 <textarea
                   aria-label="Manual resolution reason"
@@ -335,8 +364,8 @@ export function AttemptHistorySection({ itemId }: { itemId: number }) {
                   className="mt-0.5"
                 />
                 <span>
-                  I understand remote outcome is unconfirmed. This marks the delivery complete
-                  locally as a manual override and preserves the original attempt evidence.
+                  I understand remote delivery is unconfirmed. This completes the local workflow as
+                  a manual resolution and preserves the original attempt evidence.
                 </span>
               </label>
             </div>
@@ -364,7 +393,7 @@ export function AttemptHistorySection({ itemId }: { itemId: number }) {
                 );
               }}
             >
-              {confirmAction?.requiresOverride ? "Record manual override" : "Confirm resolution"}
+              {confirmAction?.requiresOverride ? "Save manual resolution" : "Confirm resolution"}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>

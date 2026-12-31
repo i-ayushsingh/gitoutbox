@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use crate::change::{parse_status, Change};
+use crate::change::{parse_status, parse_status_with_head, Change};
 
 /// Default timeout for local read/write Git commands.
 const DEFAULT_LOCAL_TIMEOUT: Duration = Duration::from_secs(30);
@@ -199,6 +199,7 @@ fn run_git_with_limits(
     });
 
     let deadline = Instant::now() + timeout;
+    let mut poll_ms: u64 = 1;
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break status,
@@ -213,7 +214,13 @@ fn run_git_with_limits(
                         timeout_secs: timeout.as_secs(),
                     });
                 }
-                std::thread::sleep(Duration::from_millis(20));
+                std::thread::sleep(Duration::from_millis(poll_ms));
+                poll_ms = match poll_ms {
+                    1 => 2,
+                    2 => 5,
+                    5 => 10,
+                    _ => 20,
+                };
             }
             Err(e) => {
                 let _ = child.kill();
@@ -552,6 +559,17 @@ pub fn detect_operation(git_dir: &Path) -> Option<String> {
         }
     }
     None
+}
+
+/// Typed list of changes plus whether `HEAD` resolves to a commit (false on unborn repos),
+/// obtained in a single `git status --porcelain=v2 --branch -z -uall -M` invocation.
+pub fn get_status_with_head(path: &Path) -> Result<(Vec<Change>, bool), GitError> {
+    let out = checked(
+        Some(path),
+        &["status", "--porcelain=v2", "--branch", "-z", "-uall", "-M"],
+    )?;
+    let (changes, has_head) = parse_status_with_head(&out.stdout);
+    Ok((changes, has_head.unwrap_or(false)))
 }
 
 /// Typed list of changes via `git status --porcelain=v2 -z`.

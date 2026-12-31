@@ -634,6 +634,7 @@ export interface ExecutionAttempt {
   error_code: string | null;
   sanitized_error: string | null;
   recovery_hint: string | null;
+  resolution_source?: string | null;
   created_at: number;
   updated_at: number;
 }
@@ -678,6 +679,7 @@ export interface DeliveryJob {
   timezone: string | null;
   commit_outcome: string;
   push_outcome: string;
+  resolution_source?: string | null;
   last_error: string | null;
   retry_count: number;
   created_at: number;
@@ -771,6 +773,7 @@ export interface DiagnosticsBundle {
   push_pending_jobs: number;
   uncertain_jobs: number;
   uncertain_attempts: number;
+  manual_override_resolutions?: number;
   snapshot_bytes: number;
   snapshot_blobs: number;
   recurring_rules: number;

@@ -522,24 +522,27 @@ export function BatchCommitBuilder({
                 return (
                   <li
                     key={f.path}
-                    draggable
-                    onDragStart={(e) => {
-                      const dragPaths =
-                        checked && state.selectedUnassigned.size > 1
-                          ? [...state.selectedUnassigned]
-                          : [f.path];
-                      startFileDrag(e, dragPaths);
-                    }}
-                    onDragEnd={clearDrag}
                     className={cn(
                       "group flex items-center gap-2 px-2.5 py-2 hover:bg-[var(--color-hover)]",
                       checked && "bg-[color-mix(in_srgb,var(--color-accent)_10%,transparent)]",
                     )}
                   >
-                    <GripVertical
-                      className="size-3.5 shrink-0 cursor-grab text-[var(--color-tertiary)] opacity-50 group-hover:opacity-100"
-                      aria-hidden="true"
-                    />
+                    <button
+                      type="button"
+                      draggable
+                      aria-label={`Drag ${f.path} to a commit group`}
+                      onDragStart={(e) => {
+                        const dragPaths =
+                          checked && state.selectedUnassigned.size > 1
+                            ? [...state.selectedUnassigned]
+                            : [f.path];
+                        startFileDrag(e, dragPaths);
+                      }}
+                      onDragEnd={clearDrag}
+                      className="shrink-0 cursor-grab rounded p-0.5 text-[var(--color-tertiary)] opacity-60 hover:bg-[var(--color-hover)] hover:text-[var(--color-text)] hover:opacity-100 focus-visible:opacity-100 active:cursor-grabbing"
+                    >
+                      <GripVertical className="size-3.5" aria-hidden="true" />
+                    </button>
                     <Checkbox
                       checked={checked}
                       onCheckedChange={() =>
@@ -821,11 +824,9 @@ export function BatchCommitBuilder({
             const hasWarnings = !showErrors && (gVal?.warnings.length ?? 0) > 0;
 
             return (
-              <div
+              <article
                 key={g.id}
-                draggable
-                onDragStart={(e) => startGroupDrag(e, idx, g.id)}
-                onDragEnd={clearDrag}
+                aria-label={`Commit group ${idx + 1}: ${subject || "Untitled commit group"}`}
                 onDragOver={(e) => {
                   if (dragPayload) {
                     e.preventDefault();
@@ -847,10 +848,16 @@ export function BatchCommitBuilder({
               >
                 {/* Group header */}
                 <div className="flex items-center gap-2 px-3 py-2">
-                  <GripVertical
-                    className="size-3.5 shrink-0 cursor-grab text-[var(--color-tertiary)]"
-                    aria-hidden="true"
-                  />
+                  <button
+                    type="button"
+                    draggable
+                    aria-label={`Drag commit group ${idx + 1} to reorder`}
+                    onDragStart={(e) => startGroupDrag(e, idx, g.id)}
+                    onDragEnd={clearDrag}
+                    className="shrink-0 cursor-grab rounded p-0.5 text-[var(--color-tertiary)] hover:bg-[var(--color-hover)] hover:text-[var(--color-text)] active:cursor-grabbing"
+                  >
+                    <GripVertical className="size-3.5" aria-hidden="true" />
+                  </button>
                   <button
                     type="button"
                     aria-label={g.collapsed ? "Expand group" : "Collapse group"}
@@ -1000,14 +1007,21 @@ export function BatchCommitBuilder({
                           return (
                             <li
                               key={f.path}
-                              draggable
-                              onDragStart={(e) => {
-                                e.stopPropagation();
-                                startFileDrag(e, [f.path]);
-                              }}
-                              onDragEnd={clearDrag}
                               className="flex items-center gap-2 px-3 py-1.5 text-[12px] hover:bg-[var(--color-hover)]"
                             >
+                              <button
+                                type="button"
+                                draggable
+                                aria-label={`Drag ${f.path} to another group or unassigned`}
+                                onDragStart={(e) => {
+                                  e.stopPropagation();
+                                  startFileDrag(e, [f.path]);
+                                }}
+                                onDragEnd={clearDrag}
+                                className="shrink-0 cursor-grab rounded p-0.5 text-[var(--color-tertiary)] opacity-60 hover:bg-[var(--color-hover)] hover:text-[var(--color-text)] hover:opacity-100 focus-visible:opacity-100 active:cursor-grabbing"
+                              >
+                                <GripVertical className="size-3" aria-hidden="true" />
+                              </button>
                               <span
                                 className={cn(
                                   "w-3 shrink-0 text-center font-[family-name:var(--font-mono)] text-[10px] font-semibold",
@@ -1037,7 +1051,7 @@ export function BatchCommitBuilder({
                     )}
                   </div>
                 )}
-              </div>
+              </article>
             );
           })
         )}

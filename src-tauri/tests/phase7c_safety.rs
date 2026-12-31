@@ -155,8 +155,11 @@ fn recovery_requires_remote_check_or_audited_manual_override_and_is_immutable() 
     let updated = db.get_execution_attempt(attempt_id).unwrap();
     assert_eq!(updated.phase, "completed");
     assert_eq!(updated.commit_outcome, "yes");
-    assert_eq!(updated.push_outcome, "yes");
-    assert_eq!(updated.recovery_hint.as_deref(), Some("manual_override"));
+    assert_eq!(updated.push_outcome, "manual_override");
+    assert_eq!(
+        updated.resolution_source.as_deref(),
+        Some("manual_override")
+    );
     assert_eq!(updated.error_code.as_deref(), Some("PUSH_TIMEOUT"));
     assert!(updated
         .sanitized_error
@@ -164,6 +167,11 @@ fn recovery_requires_remote_check_or_audited_manual_override_and_is_immutable() 
         .unwrap()
         .contains("Push timed out after 60s"));
     assert!(updated
+        .sanitized_error
+        .as_deref()
+        .unwrap()
+        .contains("Manually resolved"));
+    assert!(!updated
         .sanitized_error
         .as_deref()
         .unwrap()

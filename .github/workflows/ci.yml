@@ -61,19 +61,28 @@ jobs:
       - name: Frontend Checks (typecheck, lint, format, test, build)
         run: npm run check
 
+      - name: Audit NPM Dependencies (Full)
+        run: npm audit
+
       - name: Audit Production NPM Dependencies
         run: npm audit --omit=dev
 
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable
         with:
-          components: clippy
+          components: rustfmt, clippy
 
       - name: Cache Cargo Dependencies
         uses: Swatinem/rust-cache@v2
 
-      - name: Clippy Workspace
-        run: cargo clippy --workspace --all-targets --no-deps
+      - name: Check Rust Formatting (Windows)
+        run: cargo fmt --all -- --check
+
+      - name: Clippy Workspace (Strict)
+        run: cargo clippy --workspace --all-targets --no-deps -- -D warnings
+
+      - name: Check test-isolation Feature Compilation
+        run: cargo check -p gitoutbox --bin gitoutbox --features test-isolation
 
       - name: Test Rust Workspace
         run: cargo test --workspace --no-fail-fast

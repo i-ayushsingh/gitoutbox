@@ -97,7 +97,7 @@ describe("Phase 7C recovery, bulk reschedule & push preview", () => {
     );
 
     fireEvent.click(screen.getByText("Manual resolution…"));
-    const submitBtn = screen.getByRole("button", { name: "Record manual override" });
+    const submitBtn = screen.getByRole("button", { name: "Save manual resolution" });
     expect((submitBtn as HTMLButtonElement).disabled).toBe(true);
 
     fireEvent.change(screen.getByLabelText("Manual resolution reason"), {

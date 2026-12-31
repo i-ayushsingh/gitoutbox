@@ -238,6 +238,15 @@ pub fn handle_missed_schedules(db: &Db, notifier: Option<Notifier<'_>>) {
 }
 
 pub fn tick_scheduler(db: &Db, locks: &ExecutionLocks, notifier: Option<Notifier<'_>>) {
+    tick_scheduler_with_store(db, locks, None, notifier);
+}
+
+pub fn tick_scheduler_with_store(
+    db: &Db,
+    locks: &ExecutionLocks,
+    store: Option<&snapshot_store::SnapshotStore>,
+    notifier: Option<Notifier<'_>>,
+) {
     let now = now_secs();
     let due_items = match db.get_due_items(now) {
         Ok(items) => items,
@@ -288,7 +297,7 @@ pub fn tick_scheduler(db: &Db, locks: &ExecutionLocks, notifier: Option<Notifier
                 continue;
             }
             let repo_path = &first.repository_path;
-            match execution::execute_item(db, locks, first.id, repo_path) {
+            match execution::execute_item_with_store(db, locks, store, first.id, repo_path) {
                 Ok(hash) => {
                     if prefs.notify_push {
                         if let Some(f) = notifier {
@@ -355,7 +364,9 @@ pub fn tick_scheduler(db: &Db, locks: &ExecutionLocks, notifier: Option<Notifier
                 }
                 if !batch_ids.is_empty() {
                     let count = batch_ids.len();
-                    match execution::execute_batch(db, locks, &batch_ids, repo_path) {
+                    match execution::execute_batch_with_store(
+                        db, locks, store, &batch_ids, repo_path,
+                    ) {
                         Ok(committed) => {
                             if prefs.notify_commit || prefs.notify_push {
                                 if let Some(f) = notifier {
@@ -387,7 +398,7 @@ pub fn tick_scheduler(db: &Db, locks: &ExecutionLocks, notifier: Option<Notifier
                     idx += 1;
                 }
             } else {
-                match execution::execute_item(db, locks, item.id, repo_path) {
+                match execution::execute_item_with_store(db, locks, store, item.id, repo_path) {
                     Ok(hash) => {
                         let should_notify = if effective_mode == "commit_only" {
                             prefs.notify_commit
@@ -615,9 +626,27 @@ pub struct TrayPauseItem(pub tauri::menu::MenuItem<tauri::Wry>);
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    // Phase 7B: validate compile-gated test sandbox BEFORE initializing plugins,
+    // Machine-readable build identity probe used by QA launchers/harnesses.
+    // Exits immediately before initializing Tauri, WebView2, SQLite, or storage.
+    // Optional second argument writes JSON to a file so Windows GUI-subsystem
+    // release binaries work reliably under PowerShell and Node callers.
+    if std::env::args().nth(1).as_deref() == Some("--gitoutbox-build-info") {
+        let json = sandbox::build_info_json();
+        if let Some(out_path) = std::env::args().nth(2) {
+            if let Err(err) = std::fs::write(&out_path, format!("{json}\n")) {
+                eprintln!("[GitOutbox] Failed writing build info: {err}");
+                std::process::exit(3);
+            }
+        } else {
+            println!("{json}");
+        }
+        return;
+    }
+
+    // Phase 7B / 8D: validate compile-gated test sandbox BEFORE initializing plugins,
     // WebView2 user-data storage, or single-instance coordination. Fails closed!
-    let pre_sandbox = match sandbox::active_sandbox_dir(None) {
+    let prod_hint = sandbox::production_app_data_dir_hint();
+    let pre_sandbox = match sandbox::active_sandbox_dir(prod_hint.as_deref()) {
         Ok(dir) => dir,
         Err(err) => {
             eprintln!("[GitOutbox] Sandbox validation failed: {err}");
@@ -893,7 +922,12 @@ pub fn run() {
                                     .body(body)
                                     .show();
                             };
-                            tick_scheduler(&db_tick, &locks_tick, Some(&loop_notifier));
+                            tick_scheduler_with_store(
+                                &db_tick,
+                                &locks_tick,
+                                snap_store.as_ref(),
+                                Some(&loop_notifier),
+                            );
                             sched_tick.leave_job();
                         }).await;
                     }
