@@ -5,7 +5,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use rusqlite::Connection;
 
-pub const CURRENT_SCHEMA_VERSION: i64 = 8;
+pub const CURRENT_SCHEMA_VERSION: i64 = 9;
 
 /// Create a crash-consistent online SQLite backup via `VACUUM INTO` (includes committed WAL).
 /// Verifies the backup file with `PRAGMA quick_check` before returning its path.
@@ -139,6 +139,9 @@ pub fn migrate_up_to(conn: &Connection, target_version: i64) -> rusqlite::Result
         }
         if version < 8 && target_version >= 8 {
             migrate_v8(conn)?;
+        }
+        if version < 9 && target_version >= 9 {
+            migrate_v9(conn)?;
         }
         conn.pragma_update(None, "user_version", target_version)
     })();
@@ -396,6 +399,28 @@ fn migrate_v8(conn: &Connection) -> rusqlite::Result<()> {
 
          CREATE INDEX IF NOT EXISTS idx_recurring_rules_repo_status ON recurring_rules(repository_id, status);
          CREATE INDEX IF NOT EXISTS idx_recurring_occ_rule_time ON recurring_occurrences(rule_id, scheduled_time);",
+    )
+}
+
+/// V9 migration: explicit recurring draft consumption mode and ordered draft pinning (Phase 6C).
+fn migrate_v9(conn: &Connection) -> rusqlite::Result<()> {
+    conn.execute_batch(
+        "ALTER TABLE recurring_rules
+             ADD COLUMN consumption_mode TEXT NOT NULL DEFAULT 'fifo'
+             CHECK (consumption_mode IN ('fifo', 'selected'));
+
+         CREATE TABLE IF NOT EXISTS recurring_rule_drafts (
+             id            INTEGER PRIMARY KEY AUTOINCREMENT,
+             rule_id       INTEGER NOT NULL REFERENCES recurring_rules(id) ON DELETE CASCADE,
+             queue_item_id INTEGER NOT NULL REFERENCES queue_items(id) ON DELETE CASCADE,
+             position      INTEGER NOT NULL,
+             created_at    INTEGER NOT NULL,
+             UNIQUE(rule_id, queue_item_id),
+             UNIQUE(rule_id, position)
+         );
+
+         CREATE INDEX IF NOT EXISTS idx_recurring_rule_drafts_rule ON recurring_rule_drafts(rule_id, position);
+         CREATE INDEX IF NOT EXISTS idx_recurring_rule_drafts_item ON recurring_rule_drafts(queue_item_id);",
     )
 }
 

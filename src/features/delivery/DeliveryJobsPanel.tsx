@@ -15,18 +15,22 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Badge, Button, Input } from "../../components/ui";
+import { useAppearance } from "../../design-system/themes/themeEngine";
 import {
   api,
   type DeliveryJob,
+  formatAppError,
   type OutgoingCommits,
   type RecurringRuleWithMeta,
   type Repository,
   type ResolvedOccurrence,
 } from "../../lib/ipc";
 import { cn } from "../../lib/utils";
+import { formatDateTime } from "../scheduling/scheduleUtils";
 import {
   IndependentDeliveryDialog,
   RecurringRuleDialog,
+  RescheduleDeliveryJobDialog,
   ScheduleExistingCommitDialog,
 } from "./DeliveryWorkflowDialogs";
 
@@ -61,12 +65,16 @@ type JobFilter = "all" | "active" | "waiting" | "attention" | "completed" | "can
 export function DeliveryJobsPanel({
   repositoryId,
   repositories,
+  externalQuery,
   onJobsChanged,
 }: {
   repositoryId: number;
   repositories?: Repository[];
-  onJobsChanged?: (activeCount: number, attentionCount: number) => void;
+  /** When provided by OutboxView, hides the panel's own search bar to prevent duplicate inputs. */
+  externalQuery?: string;
+  onJobsChanged?: (jobs: DeliveryJob[]) => void;
 }) {
+  const { timeFormat } = useAppearance();
   const repoList = useMemo(
     () =>
       repositories && repositories.length > 0
@@ -77,7 +85,8 @@ export function DeliveryJobsPanel({
   const [jobs, setJobs] = useState<DeliveryJob[]>([]);
   const [rules, setRules] = useState<RecurringRuleWithMeta[]>([]);
   const [filter, setFilter] = useState<JobFilter>("all");
-  const [query, setQuery] = useState("");
+  const [localQuery, setLocalQuery] = useState("");
+  const effectiveQuery = externalQuery !== undefined ? externalQuery : localQuery;
   const [selectedJobId, setSelectedJobId] = useState<number | null>(null);
   const [selectedRulePreview, setSelectedRulePreview] = useState<{
     ruleId: number;
@@ -88,6 +97,7 @@ export function DeliveryJobsPanel({
   const [busyId, setBusyId] = useState<number | null>(null);
   const [deliveryDialogOpen, setDeliveryDialogOpen] = useState(false);
   const [existingDialogOpen, setExistingDialogOpen] = useState(false);
+  const [rescheduleJob, setRescheduleJob] = useState<DeliveryJob | null>(null);
   const [ruleDialogOpen, setRuleDialogOpen] = useState(false);
   const [editingRule, setEditingRule] = useState<RecurringRuleWithMeta | null>(null);
 
@@ -96,13 +106,7 @@ export function DeliveryJobsPanel({
       .listDeliveryJobs(repositoryId)
       .then((res) => {
         setJobs(res);
-        const active = res.filter((j) =>
-          ["pending", "waiting_dependency", "running", "paused", "uncertain"].includes(j.status),
-        ).length;
-        const attention = res.filter((j) =>
-          ["paused", "uncertain", "failed"].includes(j.status),
-        ).length;
-        onJobsChanged?.(active, attention);
+        onJobsChanged?.(res);
       })
       .catch(() => setJobs([]));
     void api
@@ -116,7 +120,7 @@ export function DeliveryJobsPanel({
   }, [load]);
 
   const filteredJobs = useMemo(() => {
-    const q = query.trim().toLowerCase();
+    const q = effectiveQuery.trim().toLowerCase();
     return jobs.filter((job) => {
       const matchesFilter =
         filter === "all"
@@ -140,7 +144,7 @@ export function DeliveryJobsPanel({
         (job.target_commit_oid ?? "").toLowerCase().includes(q)
       );
     });
-  }, [jobs, filter, query]);
+  }, [jobs, filter, effectiveQuery]);
 
   const selectedJob = jobs.find((j) => j.id === selectedJobId) ?? null;
 
@@ -152,7 +156,7 @@ export function DeliveryJobsPanel({
       setStatusMessage(res.detail);
       load();
     } catch (e) {
-      setStatusMessage(String(e));
+      setStatusMessage(formatAppError(e));
     } finally {
       setBusyId(null);
     }
@@ -166,7 +170,7 @@ export function DeliveryJobsPanel({
       setStatusMessage(res.detail);
       load();
     } catch (e) {
-      setStatusMessage(String(e));
+      setStatusMessage(formatAppError(e));
     } finally {
       setBusyId(null);
     }
@@ -179,7 +183,7 @@ export function DeliveryJobsPanel({
       await api.cancelDeliveryJob(jobId);
       load();
     } catch (e) {
-      setStatusMessage(String(e));
+      setStatusMessage(formatAppError(e));
     } finally {
       setBusyId(null);
     }
@@ -207,7 +211,7 @@ export function DeliveryJobsPanel({
 
   return (
     <div className="space-y-4">
-      {/* Unified Action & Filter Bar */}
+      {/* Unified Action Bar (no duplicate search bar when embedded in OutboxView) */}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-1.5">
           <Button variant="primary" size="sm" onClick={() => setDeliveryDialogOpen(true)}>
@@ -231,15 +235,17 @@ export function DeliveryJobsPanel({
           </Button>
         </div>
 
-        <div className="relative w-full sm:w-56">
-          <Search className="pointer-events-none absolute top-2 left-2.5 size-3.5 text-[var(--color-tertiary)]" />
-          <Input
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder="Filter jobs…"
-            className="h-8 pl-8 text-[12px]"
-          />
-        </div>
+        {externalQuery === undefined && (
+          <div className="relative w-full sm:w-56">
+            <Search className="pointer-events-none absolute top-2 left-2.5 size-3.5 text-[var(--color-tertiary)]" />
+            <Input
+              value={localQuery}
+              onChange={(e) => setLocalQuery(e.target.value)}
+              placeholder="Filter jobs…"
+              className="h-8 pl-8 text-[12px]"
+            />
+          </div>
+        )}
       </div>
 
       {statusMessage && (
@@ -283,7 +289,7 @@ export function DeliveryJobsPanel({
             type="button"
             onClick={() => setFilter(opt.id)}
             className={cn(
-              "rounded-[7px] px-2.5 py-1 text-[11px] font-medium transition-colors",
+              "rounded-[7px] px-2.5 py-1 text-[11px] font-medium transition-colors cursor-pointer",
               filter === opt.id
                 ? "bg-[var(--color-control)] text-[var(--color-text)]"
                 : "text-[var(--color-secondary)] hover:bg-[var(--color-hover)] hover:text-[var(--color-text)]",
@@ -294,7 +300,7 @@ export function DeliveryJobsPanel({
         ))}
       </div>
 
-      {/* Main Delivery Jobs Table/List + Contextual Dependency Inspector */}
+      {/* Main Delivery Jobs List + Contextual Dependency Inspector */}
       <div className="grid grid-cols-1 gap-4 xl:grid-cols-[minmax(0,1fr)_320px]">
         <section className="space-y-2 rounded-[10px] border border-[var(--color-border)] bg-[var(--color-surface)] p-4">
           <div className="flex items-center justify-between gap-2">
@@ -330,7 +336,7 @@ export function DeliveryJobsPanel({
                     <button
                       type="button"
                       onClick={() => setSelectedJobId(job.id)}
-                      className="flex w-full flex-wrap items-center justify-between gap-2 text-left"
+                      className="flex w-full flex-wrap items-center justify-between gap-2 text-left cursor-pointer"
                     >
                       <div className="flex min-w-0 items-center gap-2">
                         {job.job_kind === "commit" ? (
@@ -358,9 +364,9 @@ export function DeliveryJobsPanel({
                     </button>
 
                     <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[var(--color-tertiary)]">
-                      <span>
+                      <span className="tabular-nums">
                         {job.scheduled_time
-                          ? `Scheduled ${new Date(job.scheduled_time * 1000).toLocaleString()}`
+                          ? `Scheduled ${formatDateTime(job.scheduled_time, timeFormat)}`
                           : "Unscheduled"}
                         {job.schedule_kind === "recurring" ? " · recurring" : ""}
                       </span>
@@ -408,6 +414,18 @@ export function DeliveryJobsPanel({
                             )}
                           </>
                         )}
+                      {(job.status === "pending" ||
+                        job.status === "waiting_dependency" ||
+                        job.status === "paused") && (
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          className="h-6 px-2 text-[11px]"
+                          onClick={() => setRescheduleJob(job)}
+                        >
+                          Reschedule
+                        </Button>
+                      )}
                       {job.job_kind === "push" && job.target_commit_oid && job.remote_name && (
                         <Button
                           variant="ghost"
@@ -451,14 +469,14 @@ export function DeliveryJobsPanel({
             Job inspector
           </h4>
           {selectedJob ? (
-            <dl className="space-y-2">
-              <div className="flex justify-between gap-2">
+            <dl className="space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
                 <dt className="text-[var(--color-secondary)]">Kind</dt>
                 <dd className="font-medium capitalize text-[var(--color-text)]">
                   {selectedJob.job_kind}
                 </dd>
               </div>
-              <div className="flex justify-between gap-2">
+              <div className="flex items-center justify-between gap-2">
                 <dt className="text-[var(--color-secondary)]">Status</dt>
                 <dd>
                   <Badge variant={formatJobStatus(selectedJob.status).variant}>
@@ -466,17 +484,25 @@ export function DeliveryJobsPanel({
                   </Badge>
                 </dd>
               </div>
-              <div className="flex justify-between gap-2">
+              <div className="flex items-center justify-between gap-2">
                 <dt className="text-[var(--color-secondary)]">Branch</dt>
                 <dd className="font-[family-name:var(--font-mono)] text-[var(--color-text)]">
                   {selectedJob.target_branch}
                 </dd>
               </div>
               {selectedJob.remote_name && (
-                <div className="flex justify-between gap-2">
+                <div className="flex items-center justify-between gap-2">
                   <dt className="text-[var(--color-secondary)]">Remote</dt>
                   <dd className="font-[family-name:var(--font-mono)] text-[var(--color-text)]">
                     {selectedJob.remote_name}
+                  </dd>
+                </div>
+              )}
+              {selectedJob.scheduled_time && (
+                <div className="flex items-center justify-between gap-2">
+                  <dt className="text-[var(--color-secondary)]">Scheduled</dt>
+                  <dd className="font-[family-name:var(--font-mono)] text-[11px] tabular-nums text-[var(--color-text)]">
+                    {formatDateTime(selectedJob.scheduled_time, timeFormat)}
                   </dd>
                 </div>
               )}
@@ -489,21 +515,22 @@ export function DeliveryJobsPanel({
                 </div>
               )}
               {selectedJob.depends_on_job_id && (
-                <div className="flex justify-between gap-2">
+                <div className="flex items-center justify-between gap-2">
                   <dt className="text-[var(--color-secondary)]">Depends on</dt>
                   <dd className="font-[family-name:var(--font-mono)] text-[var(--color-text)]">
                     Commit job #{selectedJob.depends_on_job_id}
                   </dd>
                 </div>
               )}
-              <div className="border-t border-[var(--color-border-subtle)] pt-2 text-[11px] text-[var(--color-tertiary)]">
-                Cancelling a push job preserves any completed local commit. Check remote state
+              <div className="border-t border-[var(--color-border-subtle)] pt-2.5 text-[11px] leading-relaxed text-[var(--color-tertiary)]">
+                Cancelling a push job preserves any completed local commit. Always run Check remote
                 before retrying an uncertain push.
               </div>
             </dl>
           ) : (
-            <p className="text-[11px] text-[var(--color-tertiary)]">
-              Select a delivery job to inspect dependencies, commit OID, and safe recovery options.
+            <p className="text-[11px] leading-relaxed text-[var(--color-tertiary)]">
+              Select a delivery job to inspect dependencies, commit OID, schedule time, and safe
+              recovery options.
             </p>
           )}
         </aside>
@@ -560,95 +587,146 @@ export function DeliveryJobsPanel({
           </p>
         ) : (
           <ul className="divide-y divide-[var(--color-border-subtle)] rounded-[8px] border border-[var(--color-border-subtle)] bg-[var(--color-workspace)]">
-            {rules.map((rule) => (
-              <li key={rule.id} className="space-y-1.5 px-3 py-2.5 text-[12px]">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div>
-                    <span className="font-medium text-[var(--color-text)]">{rule.name}</span>
-                    <span className="ml-2 font-[family-name:var(--font-mono)] text-[11px] text-[var(--color-tertiary)]">
-                      {rule.frequency} · {rule.local_time} ({rule.timezone}) · {rule.target_branch}
-                    </span>
-                  </div>
-                  <div className="flex items-center gap-1.5">
-                    <Badge variant={rule.eligible_draft_count > 0 ? "info" : "warning"}>
-                      {rule.eligible_draft_count} eligible draft
-                      {rule.eligible_draft_count === 1 ? "" : "s"}
-                    </Badge>
-                    <Badge variant={rule.status === "active" ? "success" : "neutral"}>
-                      {rule.status}
-                    </Badge>
-                  </div>
-                </div>
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    className="h-6 px-2 text-[11px]"
-                    onClick={() => void handlePreviewRule(rule.id)}
-                  >
-                    Preview occurrences
-                  </Button>
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    className="h-6 px-2 text-[11px]"
-                    onClick={() => {
-                      setEditingRule(rule);
-                      setRuleDialogOpen(true);
-                    }}
-                  >
-                    <Pencil className="size-3" /> Edit
-                  </Button>
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    className="h-6 px-2 text-[11px]"
-                    onClick={() =>
-                      void api.toggleRecurringRule(rule.id, rule.status === "active").then(load)
-                    }
-                  >
-                    {rule.status === "active" ? (
-                      <>
-                        <Pause className="size-3" /> Pause
-                      </>
-                    ) : (
-                      <>
-                        <Play className="size-3" /> Resume
-                      </>
-                    )}
-                  </Button>
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    className="h-6 px-2 text-[11px] text-[var(--color-tertiary)] hover:text-[var(--color-error)]"
-                    onClick={() => void api.deleteRecurringRule(rule.id).then(load)}
-                  >
-                    <Trash2 className="size-3" /> Delete
-                  </Button>
-                </div>
-                {selectedRulePreview?.ruleId === rule.id && (
-                  <ul className="mt-1.5 space-y-1 rounded-[6px] border border-[var(--color-border-subtle)] bg-[var(--color-surface)] p-2 font-[family-name:var(--font-mono)] text-[11px]">
-                    {selectedRulePreview.items.map((occ) => (
-                      <li
-                        key={occ.occurrence_key}
-                        className="flex items-center justify-between gap-2"
+            {rules.map((rule) => {
+              const exhaustedSelected =
+                rule.consumption_mode === "selected" && rule.eligible_draft_count === 0;
+              return (
+                <li key={rule.id} className="space-y-1.5 px-3 py-2.5 text-[12px]">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                      <span className="font-medium text-[var(--color-text)]">{rule.name}</span>
+                      <span className="font-[family-name:var(--font-mono)] text-[11px] text-[var(--color-tertiary)]">
+                        {rule.frequency} · {rule.local_time} ({rule.timezone}) ·{" "}
+                        {rule.target_branch}
+                      </span>
+                      <Badge variant="neutral">
+                        {rule.consumption_mode === "selected" ? "Selected drafts" : "Auto FIFO"}
+                      </Badge>
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <Badge
+                        variant={
+                          exhaustedSelected
+                            ? "warning"
+                            : rule.eligible_draft_count > 0
+                              ? "info"
+                              : "warning"
+                        }
                       >
-                        <span className="text-[var(--color-text)]">
-                          {occ.local_date} {occ.local_time}
-                        </span>
-                        {occ.dst_note ? (
-                          <Badge variant="warning">{occ.dst_note.replaceAll("_", " ")}</Badge>
-                        ) : (
-                          <span className="text-[10px] text-[var(--color-tertiary)]">
-                            Exact local
+                        {exhaustedSelected
+                          ? "No selected drafts remaining"
+                          : `${rule.eligible_draft_count} eligible draft${rule.eligible_draft_count === 1 ? "" : "s"}`}
+                      </Badge>
+                      <Badge variant={rule.status === "active" ? "success" : "neutral"}>
+                        {rule.status === "active"
+                          ? "Active"
+                          : rule.status === "paused"
+                            ? "Paused"
+                            : "Completed"}
+                      </Badge>
+                    </div>
+                  </div>
+                  {exhaustedSelected && (
+                    <p className="flex items-center gap-1.5 text-[11px] text-[var(--color-warning)]">
+                      <AlertTriangle className="size-3 shrink-0" />
+                      <span>
+                        Selected draft list is exhausted. Paused safely (never falls back to FIFO).
+                      </span>
+                    </p>
+                  )}
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {exhaustedSelected && (
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        className="h-6 px-2 text-[11px]"
+                        onClick={() => {
+                          setEditingRule(rule);
+                          setRuleDialogOpen(true);
+                        }}
+                      >
+                        Assign drafts
+                      </Button>
+                    )}
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      className="h-6 px-2 text-[11px]"
+                      onClick={() => void handlePreviewRule(rule.id)}
+                    >
+                      Preview occurrences
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      className="h-6 px-2 text-[11px]"
+                      onClick={() => {
+                        setEditingRule(rule);
+                        setRuleDialogOpen(true);
+                      }}
+                    >
+                      <Pencil className="size-3" /> Edit
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      className="h-6 px-2 text-[11px]"
+                      disabled={rule.status !== "active" && exhaustedSelected}
+                      title={
+                        rule.status !== "active" && exhaustedSelected
+                          ? "Assign eligible drafts before resuming this selected-draft rule."
+                          : undefined
+                      }
+                      onClick={() =>
+                        void api
+                          .toggleRecurringRule(rule.id, rule.status === "active")
+                          .then(load)
+                          .catch((e) => setStatusMessage(formatAppError(e)))
+                      }
+                    >
+                      {rule.status === "active" ? (
+                        <>
+                          <Pause className="size-3" /> Pause
+                        </>
+                      ) : (
+                        <>
+                          <Play className="size-3" /> Resume
+                        </>
+                      )}
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      className="h-6 px-2 text-[11px] text-[var(--color-tertiary)] hover:text-[var(--color-error)]"
+                      onClick={() => void api.deleteRecurringRule(rule.id).then(load)}
+                    >
+                      <Trash2 className="size-3" /> Delete
+                    </Button>
+                  </div>
+                  {selectedRulePreview?.ruleId === rule.id && (
+                    <ul className="mt-1.5 space-y-1 rounded-[6px] border border-[var(--color-border-subtle)] bg-[var(--color-surface)] p-2 font-[family-name:var(--font-mono)] text-[11px]">
+                      {selectedRulePreview.items.map((occ) => (
+                        <li
+                          key={occ.occurrence_key}
+                          className="flex items-center justify-between gap-2"
+                        >
+                          <span className="text-[var(--color-text)]">
+                            {occ.local_date} {occ.local_time}
                           </span>
-                        )}
-                      </li>
-                    ))}
-                  </ul>
-                )}
-              </li>
-            ))}
+                          {occ.dst_note ? (
+                            <Badge variant="warning">{occ.dst_note.replaceAll("_", " ")}</Badge>
+                          ) : (
+                            <span className="text-[10px] text-[var(--color-tertiary)]">
+                              Exact local
+                            </span>
+                          )}
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </li>
+              );
+            })}
           </ul>
         )}
       </section>
@@ -671,6 +749,18 @@ export function DeliveryJobsPanel({
         initialRepoId={repositoryId}
         onCreated={(msg) => {
           setStatusMessage(msg);
+          load();
+        }}
+      />
+
+      <RescheduleDeliveryJobDialog
+        job={rescheduleJob}
+        repositoryName={repoName}
+        allJobs={jobs}
+        onOpenChange={(o) => !o && setRescheduleJob(null)}
+        onRescheduled={(msg) => {
+          setStatusMessage(msg);
+          setRescheduleJob(null);
           load();
         }}
       />

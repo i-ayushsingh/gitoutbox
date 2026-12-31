@@ -2,6 +2,7 @@
 
 use super::repo::change_type_str;
 use crate::db::Db;
+use crate::error::{AppError, AppResult};
 use gitoutbox_core as core;
 use serde::Serialize;
 use std::path::Path;
@@ -119,16 +120,27 @@ pub async fn inspect_file_diff(
     repository_id: i64,
     path: String,
     compare_source: Option<String>,
-) -> Result<FileDiffDto, String> {
+) -> AppResult<FileDiffDto> {
     let repo = db
         .list_repositories()
-        .map_err(|e| format!("Failed to read registered repositories: {e}"))?
+        .map_err(AppError::from_db_err)?
         .into_iter()
         .find(|r| r.id == repository_id)
-        .ok_or_else(|| "Repository is not registered in GitOutbox.".to_string())?;
+        .ok_or_else(|| {
+            AppError::validation(
+                "REPO_NOT_REGISTERED",
+                "Repository is not registered in GitOutbox.",
+                "Select a registered repository.",
+            )
+        })?;
 
-    let guard = DiffConcurrencyGuard::try_acquire()
-        .ok_or_else(|| "Too many concurrent diff previews in progress. Try again.".to_string())?;
+    let guard = DiffConcurrencyGuard::try_acquire().ok_or_else(|| {
+        AppError::validation(
+            "DIFF_BUSY",
+            "Too many concurrent diff previews in progress. Try again.",
+            "Wait for active diff previews to complete.",
+        )
+    })?;
 
     let source = core::DiffSource::from_option(compare_source.as_deref());
     let repo_path = repo.path;
@@ -138,7 +150,13 @@ pub async fn inspect_file_diff(
         core::inspect_file_diff(Path::new(&repo_path), &path, source)
     })
     .await
-    .map_err(|e| format!("Diff preview task failed: {e}"))?;
+    .map_err(|e| {
+        AppError::validation(
+            "TASK_JOIN_ERROR",
+            format!("Diff preview task failed: {e}"),
+            "Retry preview.",
+        )
+    })?;
 
     Ok(to_file_diff_dto(diff))
 }

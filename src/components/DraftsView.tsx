@@ -142,6 +142,7 @@ export function DraftsView({
   onInspectFile,
   onQueueChanged,
   onEdit,
+  onDuplicate,
   onRemove,
   onSchedule,
   onReschedule,
@@ -158,6 +159,7 @@ export function DraftsView({
   onInspectFile?: (path: string) => void;
   onQueueChanged: () => void;
   onEdit: (item: QueueItem) => void;
+  onDuplicate?: (item: QueueItem) => void;
   onRemove: (id: number) => void;
   onSchedule: (drafts: QueueItem[]) => void;
   onReschedule: (item: QueueItem) => void;
@@ -354,6 +356,7 @@ export function DraftsView({
       overlay={!isWide}
       onClose={() => setInspectedId(null)}
       onEdit={() => onEdit(inspectedItem)}
+      onDuplicate={onDuplicate ? () => onDuplicate(inspectedItem) : undefined}
       onDelete={() => setDeleteTarget({ mode: "single", item: inspectedItem })}
       onSchedule={() => onSchedule([inspectedItem])}
       onReschedule={() => onReschedule(inspectedItem)}
@@ -713,6 +716,12 @@ export function DraftsView({
                                   Edit draft
                                 </DropdownMenuItem>
                               )}
+                              {onDuplicate && (
+                                <DropdownMenuItem onSelect={() => onDuplicate(item)}>
+                                  <Copy className="size-3.5" aria-hidden="true" />
+                                  Duplicate draft
+                                </DropdownMenuItem>
+                              )}
                               {item.status === "Draft" && (
                                 <DropdownMenuItem onSelect={() => onSchedule([item])}>
                                   <CalendarClock className="size-3.5" aria-hidden="true" />
@@ -816,6 +825,7 @@ function DraftInspector({
   overlay,
   onClose,
   onEdit,
+  onDuplicate,
   onDelete,
   onSchedule,
   onReschedule,
@@ -827,6 +837,7 @@ function DraftInspector({
   overlay: boolean;
   onClose: () => void;
   onEdit: () => void;
+  onDuplicate?: () => void;
   onDelete: () => void;
   onSchedule: () => void;
   onReschedule: () => void;
@@ -1006,6 +1017,11 @@ function DraftInspector({
               <Pencil className="size-3.5" aria-hidden="true" />
               Edit
             </Button>
+          )}
+          {onDuplicate && (
+            <IconButton label="Duplicate draft" size="icon-sm" onClick={onDuplicate}>
+              <Copy className="size-3.5" aria-hidden="true" />
+            </IconButton>
           )}
           <IconButton
             label="Delete draft"

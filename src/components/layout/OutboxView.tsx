@@ -8,24 +8,45 @@ import {
   GitBranch,
   Inbox,
   List,
+  Pause,
+  Play,
   Plus,
   RefreshCw,
+  RotateCcw,
+  Trash2,
   Upload,
   XCircle,
 } from "lucide-react";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useAppearance } from "../../design-system/themes/themeEngine";
+import { BulkRescheduleDialog } from "../../features/delivery/DeliveryWorkflowDialogs";
 import {
   formatDeliveryModeLabel,
   formatShortTime,
   formatStatusLabel,
   isAttentionStatus,
 } from "../../features/scheduling/scheduleUtils";
-import type { QueueItem, Repository } from "../../lib/ipc";
+import { summarizeDeliveryCounts } from "../../lib/deliveryCounts";
+import {
+  api,
+  type DeliveryJob,
+  formatAppError,
+  type QueueItem,
+  type Repository,
+} from "../../lib/ipc";
 import { cn } from "../../lib/utils";
 import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
   Badge,
   Button,
+  Checkbox,
   Dialog,
   DialogContent,
   DialogTitle,
@@ -181,9 +202,93 @@ function getStatusMeta(status: string): {
   }
 }
 
+type OutboxBulkAction = "pause" | "resume" | "cancel" | "retry";
+
+export function evaluateOutboxBulkAction(
+  action: OutboxBulkAction,
+  selected: QueueItem[],
+  deliveryJobs: DeliveryJob[],
+): {
+  eligible: QueueItem[];
+  excluded: { item: QueueItem; reason: string }[];
+  affectedDeps: number;
+} {
+  const eligible: QueueItem[] = [];
+  const excluded: { item: QueueItem; reason: string }[] = [];
+  let affectedDeps = 0;
+
+  const jobsByItemId = new Map<number, DeliveryJob[]>();
+  for (const j of deliveryJobs) {
+    if (j.queue_item_id != null) {
+      const list = jobsByItemId.get(j.queue_item_id) ?? [];
+      list.push(j);
+      jobsByItemId.set(j.queue_item_id, list);
+    }
+  }
+
+  for (const item of selected) {
+    const linkedJobs = jobsByItemId.get(item.id) ?? [];
+    const activeChildren = linkedJobs.filter((j) =>
+      deliveryJobs.some((d) => d.depends_on_job_id === j.id && d.status !== "cancelled"),
+    ).length;
+
+    const isRunning =
+      item.status === "Running" ||
+      item.status === "Validating" ||
+      item.status === "Staging" ||
+      item.status === "Committing" ||
+      item.status === "Pushing";
+    const isCompleted = item.status === "Completed" || item.status === "Delivered";
+
+    if (isRunning) {
+      excluded.push({ item, reason: "Currently executing" });
+      continue;
+    }
+    if (isCompleted) {
+      excluded.push({ item, reason: "Already completed" });
+      continue;
+    }
+
+    if (action === "pause") {
+      if (item.status === "Scheduled") {
+        eligible.push(item);
+        affectedDeps += activeChildren;
+      } else {
+        excluded.push({
+          item,
+          reason: `Status is ${formatStatusLabel(item.status)} (only Scheduled can be paused)`,
+        });
+      }
+    } else if (action === "resume" || action === "retry") {
+      if (item.status === "Paused" || item.status === "Failed") {
+        eligible.push(item);
+        affectedDeps += activeChildren;
+      } else {
+        excluded.push({
+          item,
+          reason: `Status is ${formatStatusLabel(item.status)} (only Paused or Failed can be ${action === "resume" ? "resumed" : "retried"})`,
+        });
+      }
+    } else if (action === "cancel") {
+      if (item.status === "Scheduled" || item.status === "Paused" || item.status === "Failed") {
+        eligible.push(item);
+        affectedDeps += activeChildren;
+      } else {
+        excluded.push({
+          item,
+          reason: `Cannot return ${formatStatusLabel(item.status)} item to draft`,
+        });
+      }
+    }
+  }
+
+  return { eligible, excluded, affectedDeps };
+}
+
 export function OutboxView({
   allItems,
   todayItems,
+  deliveryJobs = [],
   repositories,
   filter,
   loading = false,
@@ -196,6 +301,7 @@ export function OutboxView({
 }: {
   allItems: QueueItem[];
   todayItems: QueueItem[];
+  deliveryJobs?: DeliveryJob[];
   repositories: Repository[];
   filter: OutboxFilter;
   loading?: boolean;
@@ -209,6 +315,11 @@ export function OutboxView({
   const { timeFormat } = useAppearance();
   const [query, setQuery] = useState("");
   const [selectedId, setSelectedId] = useState<number | null>(initialSelectedId);
+  const [bulkIds, setBulkIds] = useState<Set<number>>(new Set());
+  const [pendingBulkAction, setPendingBulkAction] = useState<OutboxBulkAction | null>(null);
+  const [bulkRescheduleOpen, setBulkRescheduleOpen] = useState(false);
+  const [bulkBusy, setBulkBusy] = useState(false);
+  const [bulkMessage, setBulkMessage] = useState<string | null>(null);
   const [viewMode, setViewMode] = useState<OutboxViewMode>(() => {
     try {
       const saved = localStorage.getItem(OUTBOX_VIEW_KEY);
@@ -225,15 +336,11 @@ export function OutboxView({
   };
   const contentContainerRef = useRef<HTMLDivElement | null>(null);
   const [containerWidth, setContainerWidth] = useState<number>(1120);
-  const [jobCounts, setJobCounts] = useState<{ active: number; attention: number }>({
-    active: 0,
-    attention: 0,
-  });
-  const handleJobsChanged = useCallback((active: number, attention: number) => {
-    setJobCounts((prev) =>
-      prev.active === active && prev.attention === attention ? prev : { active, attention },
-    );
+  const [localJobs, setLocalJobs] = useState<DeliveryJob[]>([]);
+  const handleJobsChanged = useCallback((jobs: DeliveryJob[]) => {
+    setLocalJobs(jobs);
   }, []);
+  const effectiveJobs = localJobs.length > 0 ? localJobs : deliveryJobs;
   const lastTriggerRef = useRef<HTMLButtonElement | null>(null);
   const repoMap = useMemo(() => new Map(repositories.map((r) => [r.id, r])), [repositories]);
 
@@ -280,22 +387,22 @@ export function OutboxView({
     [todayItems],
   );
 
+  const unifiedCounts = useMemo(
+    () => summarizeDeliveryCounts(activeItems, effectiveJobs),
+    [activeItems, effectiveJobs],
+  );
+
   const counts = useMemo(() => {
-    const attention = activeItems.filter(isItemNeedsAttention).length;
-    const scheduled = activeItems.filter((i) => i.status === "Scheduled").length;
     const upcoming = activeItems.filter((i) => isItemUpcoming(i)).length;
-    const nextItem = activeItems
-      .filter((i) => i.status === "Scheduled" && i.scheduled_time != null)
-      .sort((a, b) => (a.scheduled_time ?? 0) - (b.scheduled_time ?? 0))[0];
     return {
-      all: activeItems.length,
-      scheduled,
+      all: unifiedCounts.totalActive,
+      scheduled: unifiedCounts.scheduled,
       today: activeTodayItems.length,
       upcoming,
-      attention,
-      nextTime: nextItem?.scheduled_time ?? null,
+      attention: unifiedCounts.attention,
+      nextTime: unifiedCounts.nextDeliveryTime,
     };
-  }, [activeItems, activeTodayItems]);
+  }, [activeItems, activeTodayItems, unifiedCounts]);
 
   const filteredItems = useMemo(() => {
     let source: QueueItem[];
@@ -352,29 +459,92 @@ export function OutboxView({
     return [...map.values()];
   }, [filteredItems]);
 
+  const bulkSelectedItems = useMemo(
+    () => activeItems.filter((i) => bulkIds.has(i.id)),
+    [activeItems, bulkIds],
+  );
+
+  const bulkPlan = useMemo(
+    () =>
+      pendingBulkAction
+        ? evaluateOutboxBulkAction(pendingBulkAction, bulkSelectedItems, effectiveJobs)
+        : null,
+    [pendingBulkAction, bulkSelectedItems, effectiveJobs],
+  );
+
+  const toggleBulkId = (id: number) => {
+    setBulkIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const executeBulkAction = async () => {
+    if (!pendingBulkAction || !bulkPlan || bulkPlan.eligible.length === 0) {
+      setPendingBulkAction(null);
+      return;
+    }
+    setBulkBusy(true);
+    setBulkMessage(null);
+    try {
+      const ids = bulkPlan.eligible.map((i) => i.id);
+      if (pendingBulkAction === "cancel" || pendingBulkAction === "pause") {
+        await api.unscheduleItems(ids);
+        setBulkMessage(
+          `${pendingBulkAction === "cancel" ? "Returned" : "Paused"} ${ids.length} item${ids.length === 1 ? "" : "s"} to draft.`,
+        );
+      } else {
+        const byRepo = new Map<string, number[]>();
+        for (const item of bulkPlan.eligible) {
+          const path = repoMap.get(item.repository_id)?.path;
+          if (!path) continue;
+          const list = byRepo.get(path) ?? [];
+          list.push(item.id);
+          byRepo.set(path, list);
+        }
+        for (const [repoPath, repoItemIds] of byRepo) {
+          await api.retryPausedItems(repoItemIds, repoPath);
+        }
+        setBulkMessage(`Queued ${ids.length} item${ids.length === 1 ? "" : "s"} for retry.`);
+      }
+      setBulkIds(new Set());
+      onRefresh();
+    } catch (e) {
+      setBulkMessage(`Bulk action failed: ${formatAppError(e)}`);
+    } finally {
+      setBulkBusy(false);
+      setPendingBulkAction(null);
+    }
+  };
+
+  const independentJobs = useMemo(
+    () =>
+      effectiveJobs.filter(
+        (j) =>
+          j.queue_item_id == null &&
+          ["pending", "waiting_dependency", "running", "paused", "uncertain", "failed"].includes(
+            j.status,
+          ),
+      ),
+    [effectiveJobs],
+  );
+
   const summaryParts: string[] = [];
-  if (viewMode === "jobs") {
-    summaryParts.push(`${jobCounts.active} active job${jobCounts.active === 1 ? "" : "s"}`);
-    if (jobCounts.attention > 0) {
-      summaryParts.push(`${jobCounts.attention} need attention`);
-    }
-  } else {
-    summaryParts.push(`${counts.scheduled} scheduled`);
-    if (counts.nextTime != null) {
-      summaryParts.push(`Next delivery at ${formatShortTime(counts.nextTime, timeFormat)}`);
-    }
-    if (jobCounts.active > 0) {
-      summaryParts.push(`${jobCounts.active} delivery job${jobCounts.active === 1 ? "" : "s"}`);
-    }
+  if (unifiedCounts.scheduled > 0) summaryParts.push(`${unifiedCounts.scheduled} scheduled`);
+  if (unifiedCounts.waiting > 0) summaryParts.push(`${unifiedCounts.waiting} waiting`);
+  if (unifiedCounts.running > 0) summaryParts.push(`${unifiedCounts.running} running`);
+  if (unifiedCounts.attention > 0) {
+    summaryParts.push(`${unifiedCounts.attention} need attention`);
+  }
+  if (unifiedCounts.nextDeliveryTime != null) {
+    summaryParts.push(
+      `Next delivery at ${formatShortTime(unifiedCounts.nextDeliveryTime, timeFormat)}`,
+    );
   }
   const summaryText =
-    viewMode === "jobs"
-      ? jobCounts.active === 0
-        ? "No active delivery jobs"
-        : summaryParts.join(" · ")
-      : counts.all === 0 && jobCounts.active === 0
-        ? "No active deliveries queued"
-        : summaryParts.join(" · ");
+    unifiedCounts.totalActive === 0 ? "No active deliveries queued" : summaryParts.join(" · ");
 
   const handleCloseInspector = () => {
     setSelectedId(null);
@@ -495,8 +665,8 @@ export function OutboxView({
                 <Inbox className="size-3.5 text-[var(--color-tertiary)]" aria-hidden="true" />
                 <span>
                   {viewMode === "jobs"
-                    ? `${jobCounts.active} active ${jobCounts.active === 1 ? "job" : "jobs"}`
-                    : `${filteredItems.length} ${filteredItems.length === 1 ? "delivery" : "deliveries"}`}
+                    ? `${unifiedCounts.totalActive} active global`
+                    : `${filteredItems.length} of ${activeItems.length} deliveries${independentJobs.length > 0 ? ` · ${independentJobs.length} independent job${independentJobs.length === 1 ? "" : "s"}` : ""}`}
                 </span>
               </div>
 
@@ -531,12 +701,86 @@ export function OutboxView({
           </div>
 
           {/* Delivery Body: Timeline / Calendar / List / Jobs & Rules */}
+          {bulkMessage && (
+            <div
+              role="status"
+              className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--color-border-subtle)] bg-[var(--color-workspace)] px-4 py-2 text-[12px] text-[var(--color-secondary)]"
+            >
+              <span>{bulkMessage}</span>
+              <button
+                type="button"
+                onClick={() => setBulkMessage(null)}
+                className="cursor-pointer text-[11px] hover:text-[var(--color-text)]"
+              >
+                Dismiss
+              </button>
+            </div>
+          )}
+
+          {viewMode === "timeline" && bulkSelectedItems.length > 0 && (
+            <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--color-border-subtle)] bg-[color-mix(in_srgb,var(--color-accent)_10%,var(--color-surface))] px-4 py-2">
+              <div className="flex items-center gap-2 text-[12px] font-medium text-[var(--color-text)]">
+                <span className="tabular-nums">{bulkSelectedItems.length} selected</span>
+                <button
+                  type="button"
+                  onClick={() => setBulkIds(new Set())}
+                  className="cursor-pointer text-[11px] font-normal text-[var(--color-secondary)] hover:underline"
+                >
+                  Clear
+                </button>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="h-7"
+                  onClick={() => setBulkRescheduleOpen(true)}
+                >
+                  <CalendarClock className="size-3" /> Reschedule
+                </Button>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="h-7"
+                  onClick={() => setPendingBulkAction("pause")}
+                >
+                  <Pause className="size-3" /> Pause
+                </Button>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="h-7"
+                  onClick={() => setPendingBulkAction("resume")}
+                >
+                  <Play className="size-3" /> Resume
+                </Button>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="h-7"
+                  onClick={() => setPendingBulkAction("retry")}
+                >
+                  <RotateCcw className="size-3" /> Retry
+                </Button>
+                <Button
+                  variant="destructive"
+                  size="sm"
+                  className="h-7"
+                  onClick={() => setPendingBulkAction("cancel")}
+                >
+                  <Trash2 className="size-3" /> Cancel to draft
+                </Button>
+              </div>
+            </div>
+          )}
+
           {viewMode === "jobs" && repositories.length > 0 ? (
             <div className="min-h-0 flex-1 overflow-y-auto p-4">
               <Suspense fallback={<LoadingState label="Loading delivery jobs…" rows={6} />}>
                 <DeliveryJobsPanel
                   repositoryId={repositories[0].id}
                   repositories={repositories}
+                  externalQuery={query}
                   onJobsChanged={handleJobsChanged}
                 />
               </Suspense>
@@ -640,7 +884,14 @@ export function OutboxView({
                             : "—";
 
                           return (
-                            <li key={item.id} className="relative">
+                            <li key={item.id} className="relative flex items-center gap-2">
+                              <div className="relative z-10 pl-0.5">
+                                <Checkbox
+                                  checked={bulkIds.has(item.id)}
+                                  onCheckedChange={() => toggleBulkId(item.id)}
+                                  aria-label={`Select delivery ${subject}`}
+                                />
+                              </div>
                               <button
                                 type="button"
                                 aria-pressed={isSelected}
@@ -650,7 +901,7 @@ export function OutboxView({
                                 }}
                                 onDoubleClick={() => onOpenRepo(item.repository_id)}
                                 className={cn(
-                                  "group relative flex min-h-[var(--size-outbox-row)] w-full items-center gap-3.5 rounded-[10px] border px-2.5 py-[var(--row-pad-y)] text-left transition-[background-color,border-color,box-shadow] duration-[var(--duration-120)] cursor-pointer",
+                                  "group relative flex min-h-[var(--size-outbox-row)] min-w-0 flex-1 items-center gap-3.5 rounded-[10px] border px-2.5 py-[var(--row-pad-y)] text-left transition-[background-color,border-color,box-shadow] duration-[var(--duration-120)] cursor-pointer",
                                   isSelected
                                     ? "border-[var(--active-nav-border)] bg-[var(--color-selected)] shadow-[var(--surface-highlight)]"
                                     : "border-transparent hover:border-[var(--color-border-subtle)] hover:bg-[var(--color-elevated)]",
@@ -766,6 +1017,72 @@ export function OutboxView({
           )}
         </DialogContent>
       </Dialog>
+
+      {/* Bulk Outbox Action Confirmation Dialog (Phase 6C) */}
+      <AlertDialog
+        open={pendingBulkAction != null}
+        onOpenChange={(o) => !o && setPendingBulkAction(null)}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle className="capitalize">
+              {pendingBulkAction === "cancel"
+                ? "Return selected deliveries to draft?"
+                : `${pendingBulkAction} selected deliveries?`}
+            </AlertDialogTitle>
+            <AlertDialogDescription asChild>
+              <div className="space-y-2.5 text-[12px]">
+                <p>
+                  Selected <strong>{bulkSelectedItems.length}</strong> · Eligible{" "}
+                  <strong>{bulkPlan?.eligible.length ?? 0}</strong> · Excluded{" "}
+                  <strong>{bulkPlan?.excluded.length ?? 0}</strong>
+                  {(bulkPlan?.affectedDeps ?? 0) > 0
+                    ? ` · ${bulkPlan?.affectedDeps} dependent job${bulkPlan?.affectedDeps === 1 ? "" : "s"} affected`
+                    : ""}
+                </p>
+                {bulkPlan && bulkPlan.excluded.length > 0 && (
+                  <ul className="max-h-40 space-y-1.5 overflow-y-auto rounded-[7px] border border-[var(--color-border-subtle)] bg-[var(--color-workspace)] p-2.5 text-[11px] text-[var(--color-secondary)]">
+                    {bulkPlan.excluded.map(({ item, reason }) => (
+                      <li key={item.id} className="break-words whitespace-normal leading-snug">
+                        <strong className="text-[var(--color-text)]">{item.title}:</strong> {reason}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+                {pendingBulkAction === "cancel" && (
+                  <p className="text-[11px] text-[var(--color-tertiary)]">
+                    Drafts and local files are preserved. Completed commits are never undone.
+                  </p>
+                )}
+              </div>
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={bulkBusy}>Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              disabled={bulkBusy || !bulkPlan || bulkPlan.eligible.length === 0}
+              variant={pendingBulkAction === "cancel" ? "destructive" : undefined}
+              onClick={(e) => {
+                e.preventDefault();
+                void executeBulkAction();
+              }}
+            >
+              {bulkBusy ? "Applying…" : `Apply to ${bulkPlan?.eligible.length ?? 0} eligible`}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+      <BulkRescheduleDialog
+        open={bulkRescheduleOpen}
+        onOpenChange={setBulkRescheduleOpen}
+        items={bulkSelectedItems}
+        jobs={[]}
+        onApplied={(msg) => {
+          setBulkMessage(msg);
+          setBulkIds(new Set());
+          onRefresh();
+        }}
+      />
     </div>
   );
 }

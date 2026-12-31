@@ -84,10 +84,10 @@ describe("Phase 5E–5I frontend contracts", () => {
     expect(structured.code).toBe("SNAPSHOT_CORRUPTED");
     expect(structured.commit_created).toBe("no");
 
-    const legacy = parseAppError("[PUSH_TIMEOUT] Timed out. Commit created: yes. Pushed: unknown.");
-    expect(legacy.code).toBe("PUSH_TIMEOUT");
-    expect(legacy.commit_created).toBe("yes");
-    expect(legacy.pushed).toBe("unknown");
+    const transportFallback = parseAppError("unexpected transport failure");
+    expect(transportFallback.code).toBe("TRANSPORT_ERROR");
+    expect(transportFallback.commit_created).toBe("unknown");
+    expect(transportFallback.pushed).toBe("unknown");
   });
 
   it("tracks and cleans up typed event subscriptions without leaks", () => {

@@ -1,18 +1,27 @@
-import { AlertTriangle, FileCode2, GitBranch, GitCommitHorizontal, Layers, X } from "lucide-react";
+import {
+  AlertTriangle,
+  FileCode2,
+  GitBranch,
+  GitCommitHorizontal,
+  Globe,
+  Layers,
+  X,
+} from "lucide-react";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { PanelImperativeHandle } from "react-resizable-panels";
 import type { BatchSaveGroup } from "../features/composer/BatchCommitBuilder";
 import { DirtyConfirmDialog } from "../features/composer/CommitMessageEditor";
 import {
-  api,
   type AssignedFile,
+  api,
   type Change,
   type DiffCompareSource,
   type FileDiff,
   type QueueItem,
   type QueueItemFile,
-  type Repository,
+  type RemoteInfo,
   type RepoStatus,
+  type Repository,
   type Template,
 } from "../lib/ipc";
 import { ChangesView } from "./ChangesView";
@@ -84,6 +93,7 @@ export function RepoView({
   const [diffDrawerOpen, setDiffDrawerOpen] = useState(false);
 
   const [status, setStatus] = useState<RepoStatus | null>(null);
+  const [remotes, setRemotes] = useState<RemoteInfo[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [assignedFiles, setAssignedFiles] = useState<Map<string, AssignedFile>>(new Map());
@@ -156,6 +166,12 @@ export function RepoView({
 
   useEffect(loadStatus, [loadStatus]);
   useEffect(loadAssignedFiles, [loadAssignedFiles]);
+  useEffect(() => {
+    void api
+      .listRemotes(repo.id)
+      .then(setRemotes)
+      .catch(() => setRemotes([]));
+  }, [repo.id]);
 
   // Reset diff preview and transient composition overlays cleanly when switching repositories.
   useEffect(() => {
@@ -281,11 +297,23 @@ export function RepoView({
     );
   };
 
+  const handleDuplicateDraft = (item: QueueItem) => {
+    const conflicts = item.files.filter((f) => assignedFiles.has(f.path)).map((f) => f.path);
+    setComposer({
+      existing: null,
+      files: item.files.map((f) => ({ ...f })),
+      initialCommitMessage: item.commit_message,
+      initialBranch: item.target_branch,
+      conflictingPaths: conflicts,
+      isDuplicate: true,
+    });
+  };
+
   const saveSingle = async (id: number | null, commitMessage: string, files: QueueItemFile[]) => {
     if (id == null) {
       await api.createQueueItem({
         repository_id: repo.id,
-        target_branch: branch ?? "main",
+        target_branch: composer?.initialBranch || branch || "main",
         files,
         title: commitMessage.split("\n")[0],
         commit_message: commitMessage,
@@ -440,6 +468,18 @@ export function RepoView({
               <span className="truncate">{branch}</span>
             </span>
           )}
+          {remotes.length > 0 && (
+            <span
+              title={`${remotes[0].name}: ${remotes[0].sanitized_url}`}
+              className="hidden sm:inline-flex max-w-[260px] shrink-0 items-center gap-1.5 rounded-[var(--radius-badge)] border border-[var(--color-border-subtle)] bg-[var(--color-surface)] px-2 py-0.5 font-[family-name:var(--font-mono)] text-[11px] text-[var(--color-tertiary)]"
+            >
+              <Globe className="size-3 shrink-0" aria-hidden="true" />
+              <span className="truncate">
+                {remotes[0].name}
+                {remotes[0].sanitized_url ? ` · ${remotes[0].sanitized_url}` : ""}
+              </span>
+            </span>
+          )}
           {status?.operation_in_progress && (
             <span className="inline-flex items-center gap-1 rounded-[var(--radius-badge)] border border-[color-mix(in_srgb,var(--color-warning)_32%,transparent)] bg-[color-mix(in_srgb,var(--color-warning)_12%,transparent)] px-2 py-0.5 text-[11px] font-medium text-[var(--color-warning)]">
               <AlertTriangle className="size-3" aria-hidden="true" />
@@ -586,6 +626,7 @@ export function RepoView({
                   onInspectFile={handleInspectFileInDrawer}
                   onQueueChanged={onQueueChanged}
                   onEdit={(item) => setEditDraft(item)}
+                  onDuplicate={handleDuplicateDraft}
                   onRemove={async (id) => {
                     await api.removeQueueItem(id);
                     onQueueChanged();
@@ -714,9 +755,16 @@ export function RepoView({
             <ScheduleComposer
               open
               drafts={scheduleComposer}
+              repositoryId={repo.id}
               onClose={() => setScheduleComposer(null)}
               onConfirm={handleScheduleConfirm}
               onOpenSettings={onOpenSettings}
+              onDeliveryWorkflowDone={() => {
+                setScheduleComposer(null);
+                onQueueChanged();
+                loadStatus();
+                loadAssignedFiles();
+              }}
             />
           </Suspense>
         </ErrorBoundary>

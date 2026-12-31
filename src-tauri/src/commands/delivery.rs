@@ -8,7 +8,8 @@ use gitoutbox_core::push::{
 use serde::Serialize;
 use tauri::State;
 
-use crate::db::{Db, DeliveryJob};
+use crate::db::{BulkRescheduleResult, Db, DeliveryJob};
+use crate::error::{AppError, AppResult};
 
 #[derive(Serialize)]
 pub struct RemoteInfoDto {
@@ -93,18 +94,23 @@ fn job_key(prefix: &str, id_hint: i64) -> String {
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub async fn list_remotes(
-    db: State<'_, Db>,
-    repository_id: i64,
-) -> Result<Vec<RemoteInfoDto>, String> {
+pub async fn list_remotes(db: State<'_, Db>, repository_id: i64) -> AppResult<Vec<RemoteInfoDto>> {
     let repo = db
         .get_repository(repository_id)
-        .map_err(|e| e.to_string())?;
+        .map_err(AppError::from_db_err)?;
     tauri::async_runtime::spawn_blocking(move || {
-        push::list_remotes(Path::new(&repo.path)).map(|v| v.into_iter().map(Into::into).collect())
+        push::list_remotes(Path::new(&repo.path))
+            .map(|v| v.into_iter().map(Into::into).collect())
+            .map_err(|e| AppError::from_ipc_str("REMOTE_LIST_FAILED", e))
     })
     .await
-    .map_err(|e| format!("Task join error: {e}"))?
+    .map_err(|e| {
+        AppError::validation(
+            "TASK_JOIN_ERROR",
+            format!("Task join error: {e}"),
+            "Retry listing remotes.",
+        )
+    })?
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -113,10 +119,10 @@ pub async fn list_local_commits(
     repository_id: i64,
     branch: Option<String>,
     limit: Option<usize>,
-) -> Result<Vec<LocalCommitDto>, String> {
+) -> AppResult<Vec<LocalCommitDto>> {
     let repo = db
         .get_repository(repository_id)
-        .map_err(|e| e.to_string())?;
+        .map_err(AppError::from_db_err)?;
     tauri::async_runtime::spawn_blocking(move || {
         push::list_local_commits(
             Path::new(&repo.path),
@@ -124,9 +130,16 @@ pub async fn list_local_commits(
             limit.unwrap_or(30),
         )
         .map(|v| v.into_iter().map(Into::into).collect())
+        .map_err(|e| AppError::from_ipc_str("COMMIT_LIST_FAILED", e))
     })
     .await
-    .map_err(|e| format!("Task join error: {e}"))?
+    .map_err(|e| {
+        AppError::validation(
+            "TASK_JOIN_ERROR",
+            format!("Task join error: {e}"),
+            "Retry listing commits.",
+        )
+    })?
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -136,10 +149,10 @@ pub async fn inspect_outgoing_commits(
     remote_name: String,
     target_branch: String,
     target_commit_oid: String,
-) -> Result<OutgoingCommitsDto, String> {
+) -> AppResult<OutgoingCommitsDto> {
     let repo = db
         .get_repository(repository_id)
-        .map_err(|e| e.to_string())?;
+        .map_err(AppError::from_db_err)?;
     tauri::async_runtime::spawn_blocking(move || {
         push::inspect_outgoing_commits(
             Path::new(&repo.path),
@@ -148,9 +161,16 @@ pub async fn inspect_outgoing_commits(
             &target_commit_oid,
         )
         .map(Into::into)
+        .map_err(|e| AppError::from_ipc_str("OUTGOING_INSPECT_FAILED", e))
     })
     .await
-    .map_err(|e| format!("Task join error: {e}"))?
+    .map_err(|e| {
+        AppError::validation(
+            "TASK_JOIN_ERROR",
+            format!("Task join error: {e}"),
+            "Retry inspecting outgoing commits.",
+        )
+    })?
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -160,7 +180,7 @@ pub async fn schedule_commit_job(
     queue_item_id: i64,
     target_branch: String,
     scheduled_time: Option<i64>,
-) -> Result<DeliveryJob, String> {
+) -> AppResult<DeliveryJob> {
     db.create_commit_job(
         &job_key("commit", queue_item_id),
         repository_id,
@@ -170,7 +190,7 @@ pub async fn schedule_commit_job(
         "absolute",
         None,
     )
-    .map_err(|e| e.to_string())
+    .map_err(AppError::from_db_err)
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -184,10 +204,10 @@ pub async fn schedule_push_job(
     remote_name: String,
     target_commit_oid: Option<String>,
     scheduled_time: Option<i64>,
-) -> Result<DeliveryJob, String> {
+) -> AppResult<DeliveryJob> {
     let repo = db
         .get_repository(repository_id)
-        .map_err(|e| e.to_string())?;
+        .map_err(AppError::from_db_err)?;
     let sanitized_url = push::list_remotes(Path::new(&repo.path))
         .ok()
         .and_then(|rs| rs.into_iter().find(|r| r.name == remote_name))
@@ -203,7 +223,7 @@ pub async fn schedule_push_job(
         target_commit_oid.as_deref(),
         scheduled_time,
     )
-    .map_err(|e| e.to_string())
+    .map_err(AppError::from_db_err)
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -215,10 +235,10 @@ pub async fn schedule_commit_and_push_independent(
     remote_name: String,
     commit_time: Option<i64>,
     push_time: Option<i64>,
-) -> Result<(DeliveryJob, DeliveryJob), String> {
+) -> AppResult<(DeliveryJob, DeliveryJob)> {
     let repo = db
         .get_repository(repository_id)
-        .map_err(|e| e.to_string())?;
+        .map_err(AppError::from_db_err)?;
     let sanitized_url = push::list_remotes(Path::new(&repo.path))
         .ok()
         .and_then(|rs| rs.into_iter().find(|r| r.name == remote_name))
@@ -233,7 +253,7 @@ pub async fn schedule_commit_and_push_independent(
         commit_time,
         push_time,
     )
-    .map_err(|e| e.to_string())
+    .map_err(AppError::from_db_err)
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -244,10 +264,10 @@ pub async fn schedule_existing_commit_push(
     remote_name: String,
     commit_oid: String,
     scheduled_time: Option<i64>,
-) -> Result<DeliveryJob, String> {
+) -> AppResult<DeliveryJob> {
     let repo = db
         .get_repository(repository_id)
-        .map_err(|e| e.to_string())?;
+        .map_err(AppError::from_db_err)?;
     let sanitized_url = push::list_remotes(Path::new(&repo.path))
         .ok()
         .and_then(|rs| rs.into_iter().find(|r| r.name == remote_name))
@@ -263,7 +283,7 @@ pub async fn schedule_existing_commit_push(
         Some(&commit_oid),
         scheduled_time,
     )
-    .map_err(|e| e.to_string())
+    .map_err(AppError::from_db_err)
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -271,14 +291,15 @@ pub async fn list_delivery_jobs(
     db: State<'_, Db>,
     repository_id: Option<i64>,
     status: Option<String>,
-) -> Result<Vec<DeliveryJob>, String> {
+) -> AppResult<Vec<DeliveryJob>> {
     db.list_delivery_jobs(repository_id, status.as_deref())
-        .map_err(|e| e.to_string())
+        .map_err(AppError::from_db_err)
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub async fn cancel_delivery_job(db: State<'_, Db>, job_id: i64) -> Result<(), String> {
-    db.cancel_delivery_job(job_id).map_err(|e| e.to_string())
+pub async fn cancel_delivery_job(db: State<'_, Db>, job_id: i64) -> AppResult<()> {
+    db.cancel_delivery_job(job_id)
+        .map_err(AppError::from_db_err)
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -286,31 +307,65 @@ pub async fn reschedule_delivery_job(
     db: State<'_, Db>,
     job_id: i64,
     new_time: i64,
-) -> Result<(), String> {
+) -> AppResult<()> {
     db.reschedule_delivery_job(job_id, new_time)
-        .map_err(|e| e.to_string())
+        .map_err(AppError::from_db_err)
+}
+
+#[derive(serde::Deserialize)]
+pub struct BulkRescheduleEntry {
+    pub id: i64,
+    pub scheduled_time: i64,
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn bulk_reschedule_deliveries(
+    db: State<'_, Db>,
+    item_assignments: Vec<BulkRescheduleEntry>,
+    job_assignments: Vec<BulkRescheduleEntry>,
+) -> AppResult<BulkRescheduleResult> {
+    let items: Vec<(i64, i64)> = item_assignments
+        .into_iter()
+        .map(|e| (e.id, e.scheduled_time))
+        .collect();
+    let jobs: Vec<(i64, i64)> = job_assignments
+        .into_iter()
+        .map(|e| (e.id, e.scheduled_time))
+        .collect();
+    db.bulk_reschedule_deliveries(&items, &jobs)
+        .map_err(AppError::from_db_err)
 }
 
 #[tauri::command(rename_all = "snake_case")]
 pub async fn check_remote_delivery_job(
     db: State<'_, Db>,
     job_id: i64,
-) -> Result<RemoteCheckResultDto, String> {
-    let job = db.get_delivery_job(job_id).map_err(|e| e.to_string())?;
+) -> AppResult<RemoteCheckResultDto> {
+    let job = db.get_delivery_job(job_id).map_err(AppError::from_db_err)?;
     if job.job_kind != "push" {
-        return Err("Only push jobs support remote verification.".to_string());
+        return Err(AppError::validation(
+            "INVALID_JOB_KIND",
+            "Only push jobs support remote verification.",
+            "Select a push job with a confirmed commit OID.",
+        ));
     }
     let repo = db
         .get_repository(job.repository_id)
-        .map_err(|e| e.to_string())?;
-    let remote = job
-        .remote_name
-        .clone()
-        .ok_or_else(|| "Push job has no remote configured.".to_string())?;
-    let oid = job
-        .target_commit_oid
-        .clone()
-        .ok_or_else(|| "Push job has no target commit OID yet.".to_string())?;
+        .map_err(AppError::from_db_err)?;
+    let remote = job.remote_name.clone().ok_or_else(|| {
+        AppError::validation(
+            "MISSING_REMOTE",
+            "Push job has no remote configured.",
+            "Recreate the push job with an explicit remote name.",
+        )
+    })?;
+    let oid = job.target_commit_oid.clone().ok_or_else(|| {
+        AppError::validation(
+            "MISSING_COMMIT_OID",
+            "Push job has no target commit OID yet.",
+            "Wait for the upstream commit job to finish first.",
+        )
+    })?;
 
     let db_cloned = db.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
@@ -353,7 +408,13 @@ pub async fn check_remote_delivery_job(
         }
     })
     .await
-    .map_err(|e| format!("Task join error: {e}"))?
+    .map_err(|e| {
+        AppError::validation(
+            "TASK_JOIN_ERROR",
+            format!("Task join error: {e}"),
+            "Retry remote verification.",
+        )
+    })?
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -361,28 +422,38 @@ pub async fn retry_push_delivery_job(
     db: State<'_, Db>,
     locks: State<'_, crate::ExecutionLocks>,
     job_id: i64,
-) -> Result<PushAttemptResultDto, String> {
-    let job = db.get_delivery_job(job_id).map_err(|e| e.to_string())?;
+) -> AppResult<PushAttemptResultDto> {
+    let job = db.get_delivery_job(job_id).map_err(AppError::from_db_err)?;
     if job.job_kind != "push" {
-        return Err("Only push jobs can be retried as push-only.".to_string());
+        return Err(AppError::validation(
+            "INVALID_JOB_KIND",
+            "Only push jobs can be retried as push-only.",
+            "Select a push job.",
+        ));
     }
     let repo = db
         .get_repository(job.repository_id)
-        .map_err(|e| e.to_string())?;
-    let remote = job
-        .remote_name
-        .clone()
-        .ok_or_else(|| "Push job has no remote configured.".to_string())?;
-    let oid = job
-        .target_commit_oid
-        .clone()
-        .ok_or_else(|| "Push job has no target commit OID.".to_string())?;
+        .map_err(AppError::from_db_err)?;
+    let remote = job.remote_name.clone().ok_or_else(|| {
+        AppError::validation(
+            "MISSING_REMOTE",
+            "Push job has no remote configured.",
+            "Specify a remote name.",
+        )
+    })?;
+    let oid = job.target_commit_oid.clone().ok_or_else(|| {
+        AppError::validation(
+            "MISSING_COMMIT_OID",
+            "Push job has no target commit OID.",
+            "Ensure commit completed before retrying push.",
+        )
+    })?;
     let lock = locks.get_lock(job.repository_id);
     let db_cloned = db.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
         let _guard = lock
             .lock()
-            .map_err(|_| "Repository execution lock is poisoned.".to_string())?;
+            .map_err(|_| AppError::lock_poisoned("repository execution lock"))?;
         let outcome = push::push_explicit_commit_oid(
             Path::new(&repo.path),
             &remote,
@@ -453,7 +524,13 @@ pub async fn retry_push_delivery_job(
         }
     })
     .await
-    .map_err(|e| format!("Task join error: {e}"))?
+    .map_err(|e| {
+        AppError::validation(
+            "TASK_JOIN_ERROR",
+            format!("Task join error: {e}"),
+            "Run Check remote before retrying push.",
+        )
+    })?
 }
 
 #[derive(serde::Deserialize)]
@@ -470,10 +547,10 @@ pub async fn schedule_batch_commit_and_push_at_end(
     items: Vec<BatchCommitScheduleItem>,
     remote_name: String,
     push_time: Option<i64>,
-) -> Result<(Vec<DeliveryJob>, DeliveryJob), String> {
+) -> AppResult<(Vec<DeliveryJob>, DeliveryJob)> {
     let repo = db
         .get_repository(repository_id)
-        .map_err(|e| e.to_string())?;
+        .map_err(AppError::from_db_err)?;
     let sanitized_url = push::list_remotes(Path::new(&repo.path))
         .ok()
         .and_then(|rs| rs.into_iter().find(|r| r.name == remote_name))
@@ -490,7 +567,7 @@ pub async fn schedule_batch_commit_and_push_at_end(
         sanitized_url.as_deref(),
         push_time,
     )
-    .map_err(|e| e.to_string())
+    .map_err(AppError::from_db_err)
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -501,10 +578,10 @@ pub async fn execute_push_existing_now(
     target_branch: String,
     remote_name: String,
     commit_oid: String,
-) -> Result<PushAttemptResultDto, String> {
+) -> AppResult<PushAttemptResultDto> {
     let repo = db
         .get_repository(repository_id)
-        .map_err(|e| e.to_string())?;
+        .map_err(AppError::from_db_err)?;
     let sanitized_url = push::list_remotes(Path::new(&repo.path))
         .ok()
         .and_then(|rs| rs.into_iter().find(|r| r.name == remote_name))
@@ -521,13 +598,13 @@ pub async fn execute_push_existing_now(
             Some(&commit_oid),
             Some(crate::now_secs()),
         )
-        .map_err(|e| e.to_string())?;
+        .map_err(AppError::from_db_err)?;
     let lock = locks.get_lock(repository_id);
     let db_cloned = db.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
         let _guard = lock
             .lock()
-            .map_err(|_| "Repository execution lock is poisoned.".to_string())?;
+            .map_err(|_| AppError::lock_poisoned("repository execution lock"))?;
         let outcome = push::push_explicit_commit_oid(
             Path::new(&repo.path),
             &remote_name,
@@ -598,17 +675,105 @@ pub async fn execute_push_existing_now(
         }
     })
     .await
-    .map_err(|e| format!("Task join error: {e}"))?
+    .map_err(|e| {
+        AppError::validation(
+            "TASK_JOIN_ERROR",
+            format!("Task join error: {e}"),
+            "Run Check remote before retrying push.",
+        )
+    })?
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub async fn list_repo_branches(
+pub async fn check_remote_for_item(
     db: State<'_, Db>,
-    repository_id: i64,
-) -> Result<Vec<String>, String> {
+    item_id: i64,
+    remote_name: Option<String>,
+) -> AppResult<RemoteCheckResultDto> {
+    let ctx = db
+        .get_queue_item_context(item_id)
+        .map_err(AppError::from_db_err)?;
+    let hash = ctx
+        .item
+        .commit_hash
+        .clone()
+        .filter(|h| !h.trim().is_empty())
+        .ok_or_else(|| {
+            AppError::validation(
+                "MISSING_COMMIT_OID",
+                "Item has no confirmed local commit OID to verify on remote.",
+                "Commit locally before checking the remote.",
+            )
+        })?;
+    let remote = remote_name
+        .filter(|r| !r.trim().is_empty())
+        .unwrap_or_else(|| "origin".to_string());
+    let db_cloned = db.inner().clone();
+    let repo_path = ctx.repository.path.clone();
+    let branch = ctx.item.target_branch.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let verification =
+            push::verify_remote_commit_status(Path::new(&repo_path), &remote, &branch, &hash);
+        match verification {
+            RemoteVerification::ConfirmedPresent {
+                remote_tip_oid,
+                exact_match,
+                detail,
+            } => {
+                if ctx.item.status == "PushPending" {
+                    let _ = db_cloned.complete_execution(item_id, &hash);
+                }
+                let _ = db_cloned.add_activity_event(
+                    "info",
+                    Some(ctx.repository.id),
+                    Some(item_id),
+                    "remote_check_present",
+                    &detail,
+                    None,
+                );
+                Ok(RemoteCheckResultDto {
+                    status: "present".to_string(),
+                    exact_match,
+                    remote_tip_oid: Some(remote_tip_oid),
+                    detail,
+                })
+            }
+            RemoteVerification::Unconfirmed {
+                remote_tip_oid,
+                detail,
+            } => {
+                let _ = db_cloned.add_activity_event(
+                    "warning",
+                    Some(ctx.repository.id),
+                    Some(item_id),
+                    "remote_check_unconfirmed",
+                    &detail,
+                    None,
+                );
+                Ok(RemoteCheckResultDto {
+                    status: "unconfirmed".to_string(),
+                    exact_match: false,
+                    remote_tip_oid,
+                    detail,
+                })
+            }
+        }
+    })
+    .await
+    .map_err(|e| {
+        AppError::validation(
+            "TASK_JOIN_ERROR",
+            format!("Task join error: {e}"),
+            "Retry checking the remote.",
+        )
+    })?
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn list_repo_branches(db: State<'_, Db>, repository_id: i64) -> AppResult<Vec<String>> {
     let repo = db
         .get_repository(repository_id)
-        .map_err(|e| e.to_string())?;
+        .map_err(AppError::from_db_err)?;
     tauri::async_runtime::spawn_blocking(move || {
         let out = std::process::Command::new("git")
             .args([
@@ -620,9 +785,19 @@ pub async fn list_repo_branches(
             ])
             .env("GIT_TERMINAL_PROMPT", "0")
             .output()
-            .map_err(|e| format!("Failed listing branches: {e}"))?;
+            .map_err(|e| {
+                AppError::validation(
+                    "BRANCH_LIST_FAILED",
+                    format!("Failed listing branches: {e}"),
+                    "Verify Git is installed and the repository is accessible.",
+                )
+            })?;
         if !out.status.success() {
-            return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+            return Err(AppError::validation(
+                "BRANCH_LIST_FAILED",
+                String::from_utf8_lossy(&out.stderr).trim().to_string(),
+                "Verify repository integrity.",
+            ));
         }
         Ok(String::from_utf8_lossy(&out.stdout)
             .lines()
@@ -632,5 +807,11 @@ pub async fn list_repo_branches(
             .collect())
     })
     .await
-    .map_err(|e| format!("Task join error: {e}"))?
+    .map_err(|e| {
+        AppError::validation(
+            "TASK_JOIN_ERROR",
+            format!("Task join error: {e}"),
+            "Retry listing branches.",
+        )
+    })?
 }

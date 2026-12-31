@@ -1,5 +1,6 @@
 import { AlertTriangle, ArrowRight, Eye, GitBranch, Loader2, Trash2, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { CommitMessageEditor, DirtyConfirmDialog } from "../features/composer/CommitMessageEditor";
 import {
   assembleCommitMessage,
   createMessageDraftFromRaw,
@@ -8,7 +9,6 @@ import {
   type MessageDraft,
   validateCommitMessage,
 } from "../features/composer/commitMessage";
-import { CommitMessageEditor, DirtyConfirmDialog } from "../features/composer/CommitMessageEditor";
 import type { QueueItem, QueueItemFile, Template } from "../lib/ipc";
 import { expandTemplate } from "../lib/templates";
 import { cn } from "../lib/utils";
@@ -17,6 +17,14 @@ import { Badge, Button, IconButton } from "./ui";
 export interface ComposerTarget {
   files: QueueItemFile[];
   existing: QueueItem | null;
+  /** Optional pre-filled commit message for Duplicate Draft (creates a new draft). */
+  initialCommitMessage?: string;
+  /** Optional target branch override for Duplicate Draft. */
+  initialBranch?: string;
+  /** Optional paths currently owned by another active draft/scheduled item. */
+  conflictingPaths?: string[];
+  /** Label hint shown as a subtle badge when duplicating an existing draft. */
+  isDuplicate?: boolean;
 }
 
 const CHANGE_BADGE: Record<QueueItemFile["change_type"], string> = {
@@ -78,7 +86,9 @@ export function ComposerDialog({
     if (!open || !target) return;
     const initDraft = target.existing
       ? createMessageDraftFromRaw(target.existing.commit_message)
-      : emptyMessageDraft();
+      : target.initialCommitMessage
+        ? createMessageDraftFromRaw(target.initialCommitMessage)
+        : emptyMessageDraft();
     const initFiles = [...target.files];
     initialDraftRef.current = initDraft;
     initialFilesRef.current = initFiles;
@@ -107,22 +117,35 @@ export function ComposerDialog({
     return () => onDirtyChange?.(false);
   }, [isDirty, onDirtyChange]);
 
+  const effectiveBranch = target?.initialBranch || branch || "main";
   const rawMessage = useMemo(() => assembleCommitMessage(messageDraft), [messageDraft]);
   const expandedMessage = useMemo(
     () =>
       expandTemplate(
         rawMessage,
         files.map((f) => ({ path: f.path })),
-        { repo: repoName, branch: branch || "main" },
+        { repo: repoName, branch: effectiveBranch },
       ),
-    [rawMessage, files, repoName, branch],
+    [rawMessage, files, repoName, effectiveBranch],
   );
   const validation = useMemo(
     () => validateCommitMessage(messageDraft, expandedMessage, files.length),
     [messageDraft, expandedMessage, files.length],
   );
 
-  const canSave = validation.errors.length === 0 && !saving && Boolean(expandedMessage.trim());
+  const conflictSet = useMemo(
+    () => new Set(target?.conflictingPaths ?? []),
+    [target?.conflictingPaths],
+  );
+  const remainingConflicts = useMemo(
+    () => files.filter((f) => conflictSet.has(f.path)),
+    [files, conflictSet],
+  );
+  const canSave =
+    validation.errors.length === 0 &&
+    remainingConflicts.length === 0 &&
+    !saving &&
+    Boolean(expandedMessage.trim());
 
   const requestClose = useCallback(() => {
     if (savingRef.current) return;
@@ -183,18 +206,32 @@ export function ComposerDialog({
         <div className="min-w-0">
           <div className="flex items-center gap-2">
             <h2 className="truncate text-[16px] font-semibold tracking-[-0.01em] text-[var(--color-text)]">
-              {existing ? "Edit draft" : "Create draft"}
+              {existing ? "Edit draft" : target.isDuplicate ? "Duplicate draft" : "Create draft"}
             </h2>
             <Badge variant="neutral" className="shrink-0 tabular-nums">
               {files.length} {files.length === 1 ? "file" : "files"}
             </Badge>
+            {target.isDuplicate && <Badge variant="info">New copy</Badge>}
           </div>
+          {remainingConflicts.length > 0 && (
+            <p
+              role="alert"
+              className="mt-1.5 flex items-start gap-1.5 rounded-[6px] border border-[color-mix(in_srgb,var(--color-warning)_35%,transparent)] bg-[color-mix(in_srgb,var(--color-warning)_10%,transparent)] px-2.5 py-1.5 text-[11px] text-[var(--color-warning)]"
+            >
+              <AlertTriangle className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
+              <span>
+                {remainingConflicts.length} file{remainingConflicts.length === 1 ? " is" : "s are"}{" "}
+                already assigned to another active draft or scheduled item. Remove conflicting files
+                before saving: {remainingConflicts.map((f) => f.path).join(", ")}
+              </span>
+            </p>
+          )}
           <div className="mt-1 flex items-center gap-2 text-[12px] text-[var(--color-secondary)]">
             <span className="truncate">{repoName}</span>
             <span className="text-[var(--color-border-strong)]">·</span>
             <span className="inline-flex min-w-0 items-center gap-1 font-[family-name:var(--font-mono)] text-[11px]">
               <GitBranch className="size-3 shrink-0" aria-hidden="true" />
-              <span className="truncate">{branch || "main"}</span>
+              <span className="truncate">{effectiveBranch}</span>
             </span>
           </div>
         </div>
@@ -210,7 +247,7 @@ export function ComposerDialog({
           onChange={setMessageDraft}
           files={files}
           repoName={repoName}
-          branch={branch}
+          branch={effectiveBranch}
           templates={templates}
           onNavigateToTemplates={onNavigateToTemplates}
           compact

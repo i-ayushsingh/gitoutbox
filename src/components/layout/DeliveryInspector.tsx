@@ -19,7 +19,7 @@ import {
   formatDeliveryModeLabel,
   formatStatusLabel,
 } from "../../features/scheduling/scheduleUtils";
-import type { ChangeType, QueueItem, Repository } from "../../lib/ipc";
+import { api, type ChangeType, type QueueItem, type Repository } from "../../lib/ipc";
 import { cn } from "../../lib/utils";
 import { Badge, Button, IconButton, StatusIndicator, type StatusTone } from "../ui";
 
@@ -83,7 +83,28 @@ export function DeliveryInspector({
 }) {
   const { timeFormat } = useAppearance();
   const [copiedField, setCopiedField] = useState<"path" | "hash" | null>(null);
+  const [remoteChecking, setRemoteChecking] = useState(false);
+  const [remoteResultState, setRemoteResultState] = useState<{
+    itemId: number;
+    status: string;
+    detail: string;
+  } | null>(null);
+  const remoteResult = remoteResultState?.itemId === item.id ? remoteResultState : null;
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const handleCheckRemote = async () => {
+    const targetId = item.id;
+    setRemoteChecking(true);
+    setRemoteResultState(null);
+    try {
+      const res = await api.checkRemoteForItem(targetId);
+      setRemoteResultState({ itemId: targetId, status: res.status, detail: res.detail });
+    } catch (e) {
+      setRemoteResultState({ itemId: targetId, status: "error", detail: String(e) });
+    } finally {
+      setRemoteChecking(false);
+    }
+  };
 
   useEffect(() => {
     return () => {
@@ -254,6 +275,32 @@ export function DeliveryInspector({
               <dt className="text-[var(--color-tertiary)]">Safe next step</dt>
               <dd className="text-[var(--color-secondary)]">{safeNextStep}</dd>
             </dl>
+            {hasCommit && (
+              <div className="space-y-1.5 border-t border-[color-mix(in_srgb,var(--color-warning)_20%,transparent)] pt-2">
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="h-7 px-2.5 text-[11px]"
+                  disabled={remoteChecking}
+                  onClick={() => void handleCheckRemote()}
+                >
+                  {remoteChecking ? "Checking remote…" : "Check remote"}
+                </Button>
+                {remoteResult && (
+                  <p
+                    role="status"
+                    className={cn(
+                      "text-[11px] leading-snug",
+                      remoteResult.status === "present"
+                        ? "text-[var(--color-success)]"
+                        : "text-[var(--color-warning)]",
+                    )}
+                  >
+                    {remoteResult.detail}
+                  </p>
+                )}
+              </div>
+            )}
           </div>
         )}
 

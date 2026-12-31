@@ -387,6 +387,15 @@ export const api = {
   rescheduleDeliveryJob: (job_id: number, new_time: number) =>
     invoke<void>("reschedule_delivery_job", { job_id, new_time }),
 
+  bulkRescheduleDeliveries: (
+    item_assignments: { id: number; scheduled_time: number }[],
+    job_assignments: { id: number; scheduled_time: number }[],
+  ) =>
+    invoke<BulkRescheduleResult>("bulk_reschedule_deliveries", {
+      item_assignments,
+      job_assignments,
+    }),
+
   checkRemoteDeliveryJob: (job_id: number) =>
     invoke<RemoteCheckResult>("check_remote_delivery_job", { job_id }),
 
@@ -429,6 +438,21 @@ export const api = {
 
   listRepoBranches: (repository_id: number) =>
     invoke<string[]>("list_repo_branches", { repository_id }),
+
+  getRepositoryRemovalImpact: (id: number) =>
+    invoke<RepositoryRemovalImpact>("get_repository_removal_impact", { id }),
+
+  checkRemoteForItem: (item_id: number, remote_name?: string) =>
+    invoke<RemoteCheckResult>("check_remote_for_item", { item_id, remote_name }),
+
+  setRecurringRuleDrafts: (
+    rule_id: number,
+    consumption_mode: "fifo" | "selected",
+    draft_ids: number[],
+  ) => invoke<void>("set_recurring_rule_drafts", { rule_id, consumption_mode, draft_ids }),
+
+  listRecurringRuleDrafts: (rule_id: number) =>
+    invoke<number[]>("list_recurring_rule_drafts", { rule_id }),
 
   getDiagnosticsSummary: () => invoke<DiagnosticsBundle>("get_diagnostics_summary"),
 
@@ -523,7 +547,34 @@ export interface AppErrorEnvelope {
   safe_next_step: string;
 }
 
+export interface BulkRescheduleSkipped {
+  id: number;
+  kind: "item" | "job";
+  reason: string;
+}
+
+export interface BulkRescheduleResult {
+  updated_items: number[];
+  updated_jobs: number[];
+  skipped: BulkRescheduleSkipped[];
+}
+
+export function isAppErrorEnvelope(err: unknown): err is AppErrorEnvelope {
+  return Boolean(
+    err &&
+      typeof err === "object" &&
+      "code" in err &&
+      "message" in err &&
+      "commit_created" in err &&
+      "pushed" in err &&
+      "safe_next_step" in err,
+  );
+}
+
 export function parseAppError(err: unknown): AppErrorEnvelope {
+  if (isAppErrorEnvelope(err)) {
+    return err;
+  }
   if (err && typeof err === "object" && "code" in err && "message" in err) {
     const e = err as Partial<AppErrorEnvelope>;
     return {
@@ -535,17 +586,19 @@ export function parseAppError(err: unknown): AppErrorEnvelope {
       safe_next_step: String(e.safe_next_step ?? "Review repository state before retrying."),
     };
   }
-  const text = String(err ?? "Unknown error");
-  const codeMatch = text.match(/^\[([A-Z0-9_]+)\]\s*/);
-  const commitMatch = text.match(/Commit created:\s*(yes|no|unknown)/i);
-  const pushedMatch = text.match(/Pushed:\s*(yes|no|unknown)/i);
+  // Safe fallback for unexpected transport or platform-level errors only.
   return {
-    code: codeMatch?.[1] ?? "OPERATION_FAILED",
-    message: text,
-    commit_created: (commitMatch?.[1]?.toLowerCase() as "yes" | "no" | "unknown") ?? "unknown",
-    pushed: (pushedMatch?.[1]?.toLowerCase() as "yes" | "no" | "unknown") ?? "unknown",
+    code: "TRANSPORT_ERROR",
+    message: typeof err === "string" && err.trim() ? err : "Unexpected operation failure.",
+    commit_created: "unknown",
+    pushed: "unknown",
     safe_next_step: "Inspect repository state and retry when safe.",
   };
+}
+
+export function formatAppError(err: unknown): string {
+  const e = parseAppError(err);
+  return `[${e.code}] ${e.message} (Commit: ${e.commit_created}, Pushed: ${e.pushed}) ${e.safe_next_step}`;
 }
 
 export interface ExecutionAttempt {
@@ -659,10 +712,27 @@ export interface RecurringRuleWithMeta {
   target_branch: string;
   execution_mode: string;
   remote_name: string | null;
+  consumption_mode: "fifo" | "selected";
   status: "active" | "paused" | "completed";
   eligible_draft_count: number;
   created_at: number;
   updated_at: number;
+}
+
+export interface RepositoryRemovalImpact {
+  repository_id: number;
+  repository_name: string;
+  draft_count: number;
+  scheduled_count: number;
+  active_jobs_count: number;
+  uncertain_count: number;
+  running_count: number;
+  recurring_rules_count: number;
+  snapshots_count: number;
+  referenced_snapshot_bytes: number;
+  reclaimable_snapshot_bytes: number;
+  can_remove: boolean;
+  block_reason: string | null;
 }
 
 export interface ResolvedOccurrence {

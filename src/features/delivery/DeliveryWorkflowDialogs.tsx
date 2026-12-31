@@ -1,5 +1,7 @@
 import {
   AlertTriangle,
+  ArrowDown,
+  ArrowUp,
   CalendarClock,
   GitCommitHorizontal,
   GitPullRequestArrow,
@@ -7,6 +9,7 @@ import {
   Repeat,
   Search,
   Send,
+  X,
 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import {
@@ -18,10 +21,14 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
+  IconButton,
   Input,
 } from "../../components/ui";
+import { useAppearance } from "../../design-system/themes/themeEngine";
 import {
   api,
+  type DeliveryJob,
+  formatAppError,
   type LocalCommit,
   type OutgoingCommits,
   type QueueItem,
@@ -32,6 +39,7 @@ import {
   type ResolvedOccurrence,
 } from "../../lib/ipc";
 import { cn } from "../../lib/utils";
+import { formatDateTime } from "../scheduling/scheduleUtils";
 
 export type DeliveryWorkflowMode =
   | "commit_now"
@@ -325,7 +333,7 @@ export function IndependentDeliveryDialog({
           </DialogDescription>
         </DialogHeader>
 
-        <div className="max-h-[65vh] space-y-4 overflow-y-auto pr-1 text-[12px]">
+        <div className="max-h-[65vh] space-y-4 overflow-y-auto px-5 py-4 text-[12px]">
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <label className="space-y-1">
               <span className="text-[11px] font-medium text-[var(--color-secondary)]">
@@ -583,6 +591,7 @@ export function ScheduleExistingCommitDialog({
   initialRepoId: number;
   onCreated: (message: string) => void;
 }) {
+  const { timeFormat } = useAppearance();
   const [repoId, setRepoId] = useState(initialRepoId);
   const [branches, setBranches] = useState<string[]>([]);
   const [sourceBranch, setSourceBranch] = useState("main");
@@ -709,7 +718,7 @@ export function ScheduleExistingCommitDialog({
           </DialogDescription>
         </DialogHeader>
 
-        <div className="max-h-[65vh] space-y-3 overflow-y-auto pr-1 text-[12px]">
+        <div className="max-h-[65vh] space-y-3 overflow-y-auto px-5 py-4 text-[12px]">
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
             <label className="space-y-1">
               <span className="text-[11px] text-[var(--color-secondary)]">Repository</span>
@@ -793,8 +802,7 @@ export function ScheduleExistingCommitDialog({
                           {c.subject}
                         </div>
                         <div className="font-[family-name:var(--font-mono)] text-[10px] text-[var(--color-tertiary)]">
-                          {c.short_oid} · {c.author} ·{" "}
-                          {new Date(c.committed_at * 1000).toLocaleString()}
+                          {c.short_oid} · {c.author} · {formatDateTime(c.committed_at, timeFormat)}
                         </div>
                       </div>
                       {active && <Badge variant="info">Target</Badge>}
@@ -936,6 +944,10 @@ export function RecurringRuleDialog({
   );
   const [remoteName, setRemoteName] = useState("origin");
   const [remotes, setRemotes] = useState<RemoteInfo[]>([]);
+  const [consumptionMode, setConsumptionMode] = useState<"fifo" | "selected">("fifo");
+  const [allRepoDrafts, setAllRepoDrafts] = useState<QueueItem[]>([]);
+  const [selectedDraftIds, setSelectedDraftIds] = useState<number[]>([]);
+  const [draftQuery, setDraftQuery] = useState("");
   const [preview, setPreview] = useState<ResolvedOccurrence[]>([]);
   const [previewError, setPreviewError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -945,6 +957,7 @@ export function RecurringRuleDialog({
     if (!open) return;
     setError(null);
     setPreviewError(null);
+    setDraftQuery("");
     if (editingRule) {
       setRepoId(editingRule.repository_id);
       setName(editingRule.name);
@@ -962,6 +975,11 @@ export function RecurringRuleDialog({
       setTargetBranch(editingRule.target_branch);
       setExecutionMode(editingRule.execution_mode as "commit_only" | "commit_and_push");
       setRemoteName(editingRule.remote_name ?? "origin");
+      setConsumptionMode(editingRule.consumption_mode === "selected" ? "selected" : "fifo");
+      void api
+        .listRecurringRuleDrafts(editingRule.id)
+        .then(setSelectedDraftIds)
+        .catch(() => setSelectedDraftIds([]));
     } else {
       setRepoId(initialRepoId);
       setName("Weekday delivery window");
@@ -974,6 +992,8 @@ export function RecurringRuleDialog({
       setTargetBranch("main");
       setExecutionMode("commit_only");
       setRemoteName("origin");
+      setConsumptionMode("fifo");
+      setSelectedDraftIds([]);
     }
   }, [open, editingRule, initialRepoId]);
 
@@ -986,7 +1006,43 @@ export function RecurringRuleDialog({
         if (!editingRule && rs[0]) setRemoteName(rs[0].name);
       })
       .catch(() => setRemotes([]));
+    void api
+      .listQueueItems(repoId)
+      .then(setAllRepoDrafts)
+      .catch(() => setAllRepoDrafts([]));
   }, [open, repoId, editingRule]);
+
+  const eligibleDrafts = useMemo(
+    () =>
+      allRepoDrafts.filter((d) => d.status === "Draft" && d.target_branch === targetBranch.trim()),
+    [allRepoDrafts, targetBranch],
+  );
+  const excludedDraftCount = useMemo(
+    () =>
+      allRepoDrafts.filter((d) => d.status === "Draft" && d.target_branch !== targetBranch.trim())
+        .length,
+    [allRepoDrafts, targetBranch],
+  );
+  const filteredEligibleDrafts = useMemo(() => {
+    const q = draftQuery.trim().toLowerCase();
+    if (!q) return eligibleDrafts;
+    return eligibleDrafts.filter(
+      (d) =>
+        d.title.toLowerCase().includes(q) ||
+        d.commit_message.toLowerCase().includes(q) ||
+        String(d.id).includes(q),
+    );
+  }, [eligibleDrafts, draftQuery]);
+
+  const moveSelectedDraft = (index: number, dir: -1 | 1) => {
+    setSelectedDraftIds((prev) => {
+      const next = [...prev];
+      const target = index + dir;
+      if (target < 0 || target >= next.length) return prev;
+      [next[index], next[target]] = [next[target], next[index]];
+      return next;
+    });
+  };
 
   const inputPayload: RecurringRuleInput = useMemo(
     () => ({
@@ -1049,13 +1105,22 @@ export function RecurringRuleDialog({
     setBusy(true);
     setError(null);
     try {
+      let savedRule: RecurringRuleWithMeta;
       if (editingRule) {
-        await api.updateRecurringRule(editingRule.id, inputPayload);
-        onSaved(`Updated recurring rule "${name}".`);
+        savedRule = await api.updateRecurringRule(editingRule.id, inputPayload);
       } else {
-        await api.createRecurringRule(inputPayload);
-        onSaved(`Created recurring rule "${name}".`);
+        savedRule = await api.createRecurringRule(inputPayload);
       }
+      await api.setRecurringRuleDrafts(
+        savedRule.id,
+        consumptionMode,
+        consumptionMode === "selected" ? selectedDraftIds : [],
+      );
+      onSaved(
+        editingRule
+          ? `Updated recurring rule "${name}" (${consumptionMode === "selected" ? `${selectedDraftIds.length} selected draft${selectedDraftIds.length === 1 ? "" : "s"}` : "Automatic FIFO"}).`
+          : `Created recurring rule "${name}".`,
+      );
       onOpenChange(false);
     } catch (e) {
       setError(String(e));
@@ -1073,12 +1138,13 @@ export function RecurringRuleDialog({
             {editingRule ? "Edit recurring rule" : "New recurring schedule"}
           </DialogTitle>
           <DialogDescription>
-            Dispatches the oldest explicitly approved unconsumed draft on each occurrence. Never
-            captures arbitrary working-tree edits or creates empty commits.
+            {consumptionMode === "selected"
+              ? "Dispatches only your explicitly selected drafts in order. Pauses safely if exhausted — never falls back to FIFO or captures arbitrary edits."
+              : "Dispatches the oldest explicitly approved unconsumed draft on each occurrence. Never captures arbitrary working-tree edits or creates empty commits."}
           </DialogDescription>
         </DialogHeader>
 
-        <div className="max-h-[65vh] space-y-3 overflow-y-auto pr-1 text-[12px]">
+        <div className="max-h-[65vh] space-y-3.5 overflow-y-auto px-5 py-4 text-[12px]">
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <label htmlFor="rec-rule-name" className="space-y-1">
               <span className="text-[11px] text-[var(--color-secondary)]">Rule name</span>
@@ -1231,13 +1297,175 @@ export function RecurringRuleDialog({
             )}
           </div>
 
+          {/* Draft Consumption Mode (Phase 6C) */}
+          <div className="space-y-2.5 rounded-[8px] border border-[var(--color-border)] bg-[var(--color-workspace)] p-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <div className="text-[12px] font-semibold text-[var(--color-text)]">
+                  Draft selection mode
+                </div>
+                <p className="text-[11px] text-[var(--color-tertiary)]">
+                  {consumptionMode === "fifo"
+                    ? "Automatically consumes the oldest approved Draft on the target branch."
+                    : "Strictly consumes only your ordered list below. Pauses if exhausted — never falls back to FIFO."}
+                </p>
+              </div>
+              <fieldset className="inline-flex rounded-[7px] border border-[var(--color-border-subtle)] bg-[var(--color-surface)] p-0.5">
+                <legend className="sr-only">Draft consumption mode</legend>
+                <button
+                  type="button"
+                  aria-pressed={consumptionMode === "fifo"}
+                  onClick={() => setConsumptionMode("fifo")}
+                  className={cn(
+                    "cursor-pointer rounded-[5px] px-2.5 py-1 text-[11px] font-medium",
+                    consumptionMode === "fifo"
+                      ? "bg-[var(--color-control)] text-[var(--color-text)]"
+                      : "text-[var(--color-secondary)]",
+                  )}
+                >
+                  Automatic FIFO
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={consumptionMode === "selected"}
+                  onClick={() => setConsumptionMode("selected")}
+                  className={cn(
+                    "cursor-pointer rounded-[5px] px-2.5 py-1 text-[11px] font-medium",
+                    consumptionMode === "selected"
+                      ? "bg-[var(--color-control)] text-[var(--color-text)]"
+                      : "text-[var(--color-secondary)]",
+                  )}
+                >
+                  Selected drafts ({selectedDraftIds.length})
+                </button>
+              </fieldset>
+            </div>
+
+            {consumptionMode === "selected" && (
+              <div className="space-y-2 pt-1">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[var(--color-secondary)]">
+                  <span>
+                    {eligibleDrafts.length} eligible on{" "}
+                    <code className="font-[family-name:var(--font-mono)]">{targetBranch}</code>
+                    {excludedDraftCount > 0
+                      ? ` · ${excludedDraftCount} excluded (other branch)`
+                      : ""}
+                  </span>
+                </div>
+
+                {selectedDraftIds.length === 0 ? (
+                  <p className="flex items-center gap-1.5 rounded-[6px] border border-[color-mix(in_srgb,var(--color-warning)_35%,transparent)] bg-[color-mix(in_srgb,var(--color-warning)_8%,transparent)] px-2.5 py-2 text-[11px] text-[var(--color-warning)]">
+                    <AlertTriangle className="size-3.5 shrink-0" />
+                    No selected drafts remaining. This rule will stay paused until drafts are
+                    assigned.
+                  </p>
+                ) : (
+                  <ol className="divide-y divide-[var(--color-border-subtle)] rounded-[7px] border border-[var(--color-border)] bg-[var(--color-surface)]">
+                    {selectedDraftIds.map((id, idx) => {
+                      const d = allRepoDrafts.find((x) => x.id === id);
+                      return (
+                        <li key={id} className="flex items-center gap-2 px-2.5 py-1.5 text-[11px]">
+                          <span className="w-5 shrink-0 font-[family-name:var(--font-mono)] text-[var(--color-tertiary)] tabular-nums">
+                            #{idx + 1}
+                          </span>
+                          <div className="min-w-0 flex-1">
+                            <span className="truncate font-medium text-[var(--color-text)] block">
+                              {d ? d.title : `Draft #${id}`}
+                            </span>
+                            {d && d.status !== "Draft" && (
+                              <span className="text-[10px] text-[var(--color-warning)]">
+                                Status: {d.status} (will be skipped)
+                              </span>
+                            )}
+                          </div>
+                          <IconButton
+                            label={`Move draft #${id} up`}
+                            size="icon-sm"
+                            className="size-6"
+                            disabled={idx === 0}
+                            onClick={() => moveSelectedDraft(idx, -1)}
+                          >
+                            <ArrowUp className="size-3" />
+                          </IconButton>
+                          <IconButton
+                            label={`Move draft #${id} down`}
+                            size="icon-sm"
+                            className="size-6"
+                            disabled={idx === selectedDraftIds.length - 1}
+                            onClick={() => moveSelectedDraft(idx, 1)}
+                          >
+                            <ArrowDown className="size-3" />
+                          </IconButton>
+                          <IconButton
+                            label={`Remove draft #${id} from rule`}
+                            size="icon-sm"
+                            className="size-6 hover:text-[var(--color-error)]"
+                            onClick={() =>
+                              setSelectedDraftIds((prev) => prev.filter((x) => x !== id))
+                            }
+                          >
+                            <X className="size-3" />
+                          </IconButton>
+                        </li>
+                      );
+                    })}
+                  </ol>
+                )}
+
+                <div className="relative">
+                  <Search className="pointer-events-none absolute top-2 left-2.5 size-3.5 text-[var(--color-tertiary)]" />
+                  <Input
+                    value={draftQuery}
+                    onChange={(e) => setDraftQuery(e.target.value)}
+                    placeholder="Search eligible drafts to add…"
+                    aria-label="Search eligible drafts"
+                    className="h-8 pl-8 text-[11px]"
+                  />
+                </div>
+                <ul className="max-h-32 divide-y divide-[var(--color-border-subtle)] overflow-y-auto rounded-[7px] border border-[var(--color-border-subtle)] bg-[var(--color-surface)]">
+                  {filteredEligibleDrafts.length === 0 ? (
+                    <li className="px-3 py-2 text-[11px] text-[var(--color-tertiary)]">
+                      No matching eligible drafts on {targetBranch}.
+                    </li>
+                  ) : (
+                    filteredEligibleDrafts.map((d) => {
+                      const already = selectedDraftIds.includes(d.id);
+                      return (
+                        <li key={d.id}>
+                          <button
+                            type="button"
+                            disabled={already}
+                            onClick={() => setSelectedDraftIds((prev) => [...prev, d.id])}
+                            className={cn(
+                              "flex w-full items-center justify-between gap-2 px-2.5 py-1.5 text-left text-[11px]",
+                              already
+                                ? "opacity-55 cursor-default"
+                                : "hover:bg-[var(--color-hover)] cursor-pointer",
+                            )}
+                          >
+                            <span className="truncate text-[var(--color-text)]">{d.title}</span>
+                            <Badge variant={already ? "neutral" : "info"}>
+                              {already ? "Assigned" : "Add"}
+                            </Badge>
+                          </button>
+                        </li>
+                      );
+                    })
+                  )}
+                </ul>
+              </div>
+            )}
+          </div>
+
           <div className="rounded-[8px] border border-[var(--color-border-subtle)] bg-[var(--color-workspace)] p-3">
             <div className="mb-1.5 flex items-center justify-between text-[11px]">
               <span className="font-semibold text-[var(--color-text)]">
                 Upcoming occurrence preview (OS local timezone)
               </span>
               <span className="text-[var(--color-tertiary)]">
-                Consumes oldest approved draft first
+                {consumptionMode === "selected"
+                  ? "Consumes selected drafts in order"
+                  : "Consumes oldest approved draft first"}
               </span>
             </div>
             {previewError ? (
@@ -1278,6 +1506,549 @@ export function RecurringRuleDialog({
           <Button variant="primary" size="sm" disabled={busy} onClick={() => void handleSave()}>
             {busy && <Loader2 className="size-3.5 animate-spin" />}
             {editingRule ? "Save changes" : "Create rule"}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function toDateTimeLocalFromUnix(unixSecs: number | null): string {
+  if (!unixSecs) return defaultDateTimeLocal(30);
+  const d = new Date(unixSecs * 1000);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+export function RescheduleDeliveryJobDialog({
+  job,
+  repositoryName,
+  allJobs,
+  onOpenChange,
+  onRescheduled,
+}: {
+  job: DeliveryJob | null;
+  repositoryName: string;
+  allJobs: DeliveryJob[];
+  onOpenChange: (open: boolean) => void;
+  onRescheduled: (message: string) => void;
+}) {
+  const { timeFormat } = useAppearance();
+  const [nextTime, setNextTime] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!job) return;
+    setNextTime(toDateTimeLocalFromUnix(job.scheduled_time));
+    setError(null);
+  }, [job]);
+
+  const newTs = toUnix(nextTime);
+  const upstreamJob = useMemo(
+    () =>
+      job?.depends_on_job_id ? (allJobs.find((j) => j.id === job.depends_on_job_id) ?? null) : null,
+    [job, allJobs],
+  );
+  const downstreamJobs = useMemo(
+    () => (job ? allJobs.filter((j) => j.depends_on_job_id === job.id) : []),
+    [job, allJobs],
+  );
+  const conflicts = useMemo(() => {
+    if (!job || !newTs) return [];
+    const list: string[] = [];
+    if (
+      upstreamJob?.scheduled_time != null &&
+      upstreamJob.status !== "completed" &&
+      newTs < upstreamJob.scheduled_time
+    ) {
+      list.push(
+        `Scheduled earlier than upstream ${upstreamJob.job_kind} job #${upstreamJob.id} (${formatDateTime(upstreamJob.scheduled_time, timeFormat)}).`,
+      );
+    }
+    for (const child of downstreamJobs) {
+      if (child.scheduled_time != null && child.scheduled_time < newTs) {
+        list.push(
+          `Scheduled later than dependent ${child.job_kind} job #${child.id} (${formatDateTime(child.scheduled_time, timeFormat)}).`,
+        );
+      }
+    }
+    for (const other of allJobs) {
+      if (
+        other.id !== job.id &&
+        (other.status === "pending" || other.status === "waiting_dependency") &&
+        other.scheduled_time != null &&
+        Math.abs(other.scheduled_time - newTs) < 60
+      ) {
+        list.push(
+          `Same-minute overlap with ${other.job_kind} job #${other.id} (${formatDateTime(other.scheduled_time, timeFormat)}).`,
+        );
+      }
+    }
+    return list;
+  }, [job, newTs, upstreamJob, downstreamJobs, allJobs, timeFormat]);
+
+  const hasOrderingViolation = useMemo(() => {
+    if (!job || !newTs) return false;
+    if (
+      upstreamJob?.scheduled_time != null &&
+      upstreamJob.status !== "completed" &&
+      newTs < upstreamJob.scheduled_time
+    ) {
+      return true;
+    }
+    return false;
+  }, [job, newTs, upstreamJob]);
+
+  const isNoOp = job?.scheduled_time != null && newTs === job.scheduled_time;
+
+  const handleConfirm = async () => {
+    if (!job || !newTs || isNoOp) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await api.rescheduleDeliveryJob(job.id, newTs);
+      onRescheduled(
+        `Rescheduled ${job.job_kind} job #${job.id} to ${formatDateTime(newTs, timeFormat)}.`,
+      );
+    } catch (e) {
+      setError(formatAppError(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Dialog open={job != null} onOpenChange={onOpenChange}>
+      <DialogContent className="max-w-lg">
+        <DialogHeader>
+          <DialogTitle className="flex items-center gap-2">
+            <CalendarClock className="size-4 text-[var(--color-accent)]" />
+            Reschedule {job?.job_kind} job #{job?.id}
+          </DialogTitle>
+          <DialogDescription>
+            Update the planned execution time while preserving dependencies and completed commits.
+          </DialogDescription>
+        </DialogHeader>
+
+        {job && (
+          <div className="space-y-4 px-5 py-4 text-[12px]">
+            <dl className="grid grid-cols-[120px_minmax(0,1fr)] gap-y-2 rounded-[8px] border border-[var(--color-border-subtle)] bg-[var(--color-workspace)] p-3">
+              <dt className="text-[var(--color-tertiary)]">Repository</dt>
+              <dd className="font-medium text-[var(--color-text)]">{repositoryName}</dd>
+              <dt className="text-[var(--color-tertiary)]">Branch</dt>
+              <dd className="font-[family-name:var(--font-mono)] text-[var(--color-text)]">
+                {job.target_branch}
+                {job.remote_name ? ` → ${job.remote_name}` : ""}
+              </dd>
+              <dt className="text-[var(--color-tertiary)]">Current time</dt>
+              <dd className="tabular-nums text-[var(--color-text)]">
+                {job.scheduled_time
+                  ? formatDateTime(job.scheduled_time, timeFormat)
+                  : "Unscheduled"}
+              </dd>
+              {upstreamJob && (
+                <>
+                  <dt className="text-[var(--color-tertiary)]">Depends on</dt>
+                  <dd className="font-[family-name:var(--font-mono)] text-[11px] text-[var(--color-secondary)]">
+                    #{upstreamJob.id} ({upstreamJob.status})
+                  </dd>
+                </>
+              )}
+              {downstreamJobs.length > 0 && (
+                <>
+                  <dt className="text-[var(--color-tertiary)]">Unblocks</dt>
+                  <dd className="font-[family-name:var(--font-mono)] text-[11px] text-[var(--color-secondary)]">
+                    {downstreamJobs.map((c) => `#${c.id}`).join(", ")}
+                  </dd>
+                </>
+              )}
+            </dl>
+
+            <label htmlFor="resched-job-time" className="block space-y-1.5">
+              <span className="text-[11px] font-medium text-[var(--color-secondary)]">
+                New scheduled time (local)
+              </span>
+              <Input
+                id="resched-job-time"
+                type="datetime-local"
+                value={nextTime}
+                onChange={(e) => setNextTime(e.target.value)}
+              />
+            </label>
+
+            {conflicts.length > 0 && (
+              <div
+                role="alert"
+                className="space-y-1 rounded-[8px] border border-[color-mix(in_srgb,var(--color-warning)_35%,transparent)] bg-[color-mix(in_srgb,var(--color-warning)_8%,transparent)] p-3 text-[11px] text-[var(--color-warning)]"
+              >
+                <div className="flex items-center gap-1.5 font-semibold">
+                  <AlertTriangle className="size-3.5 shrink-0" />
+                  Scheduling check
+                </div>
+                <ul className="list-disc space-y-0.5 pl-4">
+                  {conflicts.map((c) => (
+                    <li key={c}>{c}</li>
+                  ))}
+                </ul>
+              </div>
+            )}
+
+            {error && (
+              <p role="alert" className="text-[11px] text-[var(--color-error)] break-words">
+                {error}
+              </p>
+            )}
+          </div>
+        )}
+
+        <DialogFooter>
+          <Button variant="ghost" size="sm" onClick={() => onOpenChange(false)}>
+            Cancel
+          </Button>
+          <Button
+            variant="primary"
+            size="sm"
+            disabled={!job || !newTs || isNoOp || hasOrderingViolation || busy}
+            title={isNoOp ? "Select a different time than the current schedule." : undefined}
+            onClick={() => void handleConfirm()}
+          >
+            {busy && <Loader2 className="size-3.5 animate-spin" />}
+            Save schedule
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+export interface BulkReschedulePreviewRow {
+  kind: "item" | "job";
+  id: number;
+  label: string;
+  currentTime: number | null;
+  proposedTime: number;
+  eligible: boolean;
+  reason?: string;
+}
+
+export function computeBulkReschedulePlan(
+  items: QueueItem[],
+  jobs: DeliveryJob[],
+  anchorStartTs: number,
+  preserveSpacing: boolean,
+  intervalMins = 15,
+): {
+  rows: BulkReschedulePreviewRow[];
+  eligibleItems: { id: number; scheduled_time: number }[];
+  eligibleJobs: { id: number; scheduled_time: number }[];
+  excluded: BulkReschedulePreviewRow[];
+  isNoOp: boolean;
+} {
+  const rows: BulkReschedulePreviewRow[] = [];
+  const stepSecs = Math.max(1, intervalMins) * 60;
+
+  const eligibleSource: { kind: "item" | "job"; id: number; label: string; time: number | null }[] =
+    [];
+
+  for (const item of items) {
+    if (item.status === "Scheduled" || item.status === "Paused") {
+      eligibleSource.push({
+        kind: "item",
+        id: item.id,
+        label: item.title,
+        time: item.scheduled_time,
+      });
+    } else {
+      const reason =
+        item.status === "Running" ||
+        item.status === "Validating" ||
+        item.status === "Staging" ||
+        item.status === "Committing" ||
+        item.status === "Pushing"
+          ? "Currently executing — cannot bulk reschedule."
+          : item.status === "Completed" || item.status === "Delivered"
+            ? "Already completed — cannot reschedule."
+            : item.status === "PushPending"
+              ? "Commit already exists locally (Push pending) — verify remote state before rescheduling."
+              : `Status "${item.status}" is not eligible for bulk rescheduling.`;
+      rows.push({
+        kind: "item",
+        id: item.id,
+        label: item.title,
+        currentTime: item.scheduled_time,
+        proposedTime: anchorStartTs,
+        eligible: false,
+        reason,
+      });
+    }
+  }
+
+  for (const job of jobs) {
+    if (
+      job.status === "pending" ||
+      job.status === "waiting_dependency" ||
+      job.status === "paused"
+    ) {
+      eligibleSource.push({
+        kind: "job",
+        id: job.id,
+        label: `${job.job_kind} job #${job.id} (${job.target_branch})`,
+        time: job.scheduled_time,
+      });
+    } else {
+      rows.push({
+        kind: "job",
+        id: job.id,
+        label: `${job.job_kind} job #${job.id} (${job.target_branch})`,
+        currentTime: job.scheduled_time,
+        proposedTime: anchorStartTs,
+        eligible: false,
+        reason: `Job status "${job.status.replaceAll("_", " ")}" is not eligible for bulk rescheduling.`,
+      });
+    }
+  }
+
+  eligibleSource.sort((a, b) => (a.time ?? 0) - (b.time ?? 0) || a.id - b.id);
+  const firstKnownTime = eligibleSource.find((e) => e.time != null)?.time ?? null;
+
+  const eligibleItems: { id: number; scheduled_time: number }[] = [];
+  const eligibleJobs: { id: number; scheduled_time: number }[] = [];
+  const proposedJobMap = new Map<number, number>();
+
+  eligibleSource.forEach((entry, idx) => {
+    const proposed =
+      preserveSpacing && firstKnownTime != null && entry.time != null
+        ? anchorStartTs + (entry.time - firstKnownTime)
+        : anchorStartTs + idx * stepSecs;
+    if (entry.kind === "job") proposedJobMap.set(entry.id, proposed);
+    rows.push({
+      kind: entry.kind,
+      id: entry.id,
+      label: entry.label,
+      currentTime: entry.time,
+      proposedTime: proposed,
+      eligible: true,
+    });
+  });
+
+  // Check dependency ordering for eligible jobs
+  const finalRows = rows.map((row) => {
+    if (!row.eligible || row.kind !== "job") return row;
+    const job = jobs.find((j) => j.id === row.id);
+    if (!job?.depends_on_job_id) return row;
+    const up = jobs.find((j) => j.id === job.depends_on_job_id);
+    if (!up || up.status === "completed") return row;
+    const upTime = proposedJobMap.get(up.id) ?? up.scheduled_time;
+    if (upTime != null && row.proposedTime < upTime) {
+      return {
+        ...row,
+        eligible: false,
+        reason: `Proposed time precedes uncompleted dependency job #${up.id}.`,
+      };
+    }
+    return row;
+  });
+
+  for (const r of finalRows) {
+    if (!r.eligible) continue;
+    if (r.kind === "item") eligibleItems.push({ id: r.id, scheduled_time: r.proposedTime });
+    else eligibleJobs.push({ id: r.id, scheduled_time: r.proposedTime });
+  }
+
+  const excluded = finalRows.filter((r) => !r.eligible);
+  const eligibleRows = finalRows.filter((r) => r.eligible);
+  const isNoOp =
+    eligibleRows.length === 0 ||
+    eligibleRows.every(
+      (r) =>
+        r.currentTime != null && Math.floor(r.currentTime / 60) === Math.floor(r.proposedTime / 60),
+    );
+
+  return { rows: finalRows, eligibleItems, eligibleJobs, excluded, isNoOp };
+}
+
+export function BulkRescheduleDialog({
+  open,
+  onOpenChange,
+  items,
+  jobs,
+  onApplied,
+}: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  items: QueueItem[];
+  jobs: DeliveryJob[];
+  onApplied: (message: string) => void;
+}) {
+  const { timeFormat } = useAppearance();
+  const [startLocal, setStartLocal] = useState(() => defaultDateTimeLocal(60));
+  const [preserveSpacing, setPreserveSpacing] = useState(true);
+  const [intervalMins, setIntervalMins] = useState(15);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    setStartLocal(defaultDateTimeLocal(60));
+    setPreserveSpacing(true);
+    setIntervalMins(15);
+    setError(null);
+  }, [open]);
+
+  const startTs = toUnix(startLocal);
+  const plan = useMemo(
+    () =>
+      startTs != null
+        ? computeBulkReschedulePlan(items, jobs, startTs, preserveSpacing, intervalMins)
+        : null,
+    [items, jobs, startTs, preserveSpacing, intervalMins],
+  );
+
+  const totalSelected = items.length + jobs.length;
+  const eligibleCount = (plan?.eligibleItems.length ?? 0) + (plan?.eligibleJobs.length ?? 0);
+
+  const handleApply = async () => {
+    if (!plan || plan.isNoOp) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await api.bulkRescheduleDeliveries(plan.eligibleItems, plan.eligibleJobs);
+      const updated = res.updated_items.length + res.updated_jobs.length;
+      const skipNote =
+        res.skipped.length > 0
+          ? ` (${res.skipped.length} skipped: ${res.skipped.map((s) => `#${s.id} ${s.reason}`).join("; ")})`
+          : "";
+      onApplied(`Rescheduled ${updated} delivery operation${updated === 1 ? "" : "s"}${skipNote}.`);
+      onOpenChange(false);
+    } catch (e) {
+      setError(formatAppError(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="max-w-2xl">
+        <DialogHeader>
+          <DialogTitle className="flex items-center gap-2">
+            <CalendarClock className="size-4 text-[var(--color-accent)]" />
+            Bulk reschedule deliveries
+          </DialogTitle>
+          <DialogDescription>
+            Shift eligible scheduled deliveries and independent jobs. Completed, executing, and
+            uncertain operations are always excluded.
+          </DialogDescription>
+        </DialogHeader>
+
+        <div className="max-h-[65vh] space-y-4 overflow-y-auto px-5 py-4 text-[12px]">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <label htmlFor="bulk-resched-start" className="space-y-1">
+              <span className="text-[11px] font-medium text-[var(--color-secondary)]">
+                New start time (local)
+              </span>
+              <Input
+                id="bulk-resched-start"
+                type="datetime-local"
+                value={startLocal}
+                onChange={(e) => setStartLocal(e.target.value)}
+              />
+            </label>
+            <div className="space-y-1">
+              <span className="text-[11px] font-medium text-[var(--color-secondary)]">
+                Spacing mode
+              </span>
+              <div className="flex items-center gap-2 pt-1">
+                <label className="inline-flex cursor-pointer items-center gap-1.5 text-[11px] text-[var(--color-text)]">
+                  <input
+                    type="checkbox"
+                    checked={preserveSpacing}
+                    onChange={(e) => setPreserveSpacing(e.target.checked)}
+                  />
+                  Preserve relative spacing
+                </label>
+                {!preserveSpacing && (
+                  <Input
+                    type="number"
+                    min={1}
+                    max={1440}
+                    aria-label="Interval minutes"
+                    value={intervalMins}
+                    onChange={(e) => setIntervalMins(Math.max(1, Number(e.target.value) || 15))}
+                    className="h-7 w-20 text-[11px]"
+                  />
+                )}
+              </div>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-3 rounded-[8px] border border-[var(--color-border-subtle)] bg-[var(--color-workspace)] px-3 py-2 text-[11px] tabular-nums">
+            <span>
+              Selected: <strong>{totalSelected}</strong>
+            </span>
+            <span className="text-[var(--color-success)]">
+              Eligible: <strong>{eligibleCount}</strong>
+            </span>
+            <span className="text-[var(--color-warning)]">
+              Excluded: <strong>{plan?.excluded.length ?? 0}</strong>
+            </span>
+          </div>
+
+          {plan && plan.rows.length > 0 && (
+            <ul className="divide-y divide-[var(--color-border-subtle)] rounded-[8px] border border-[var(--color-border)] bg-[var(--color-workspace)]">
+              {plan.rows.map((row) => (
+                <li key={`${row.kind}-${row.id}`} className="space-y-1 px-3 py-2 text-[11px]">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-medium text-[var(--color-text)]">{row.label}</span>
+                    <Badge variant={row.eligible ? "info" : "warning"}>
+                      {row.eligible ? "Will reschedule" : "Excluded"}
+                    </Badge>
+                  </div>
+                  {row.eligible ? (
+                    <div className="font-[family-name:var(--font-mono)] text-[10px] text-[var(--color-secondary)] tabular-nums">
+                      {row.currentTime
+                        ? formatDateTime(row.currentTime, timeFormat)
+                        : "Unscheduled"}{" "}
+                      →{" "}
+                      <span className="text-[var(--color-accent)]">
+                        {formatDateTime(row.proposedTime, timeFormat)}
+                      </span>
+                    </div>
+                  ) : (
+                    <p className="break-words whitespace-normal text-[var(--color-warning)]">
+                      {row.reason}
+                    </p>
+                  )}
+                </li>
+              ))}
+            </ul>
+          )}
+
+          {error && (
+            <p role="alert" className="break-words text-[11px] text-[var(--color-error)]">
+              {error}
+            </p>
+          )}
+        </div>
+
+        <DialogFooter>
+          <Button variant="ghost" size="sm" onClick={() => onOpenChange(false)}>
+            Cancel
+          </Button>
+          <Button
+            variant="primary"
+            size="sm"
+            disabled={!plan || plan.isNoOp || busy}
+            title={
+              plan?.isNoOp
+                ? "Select at least one eligible delivery and choose a different time."
+                : undefined
+            }
+            onClick={() => void handleApply()}
+          >
+            {busy && <Loader2 className="size-3.5 animate-spin" />}
+            Reschedule {eligibleCount} eligible
           </Button>
         </DialogFooter>
       </DialogContent>

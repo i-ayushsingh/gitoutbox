@@ -245,6 +245,18 @@ pub fn materialize_due_recurrences(db: &Db, now_secs: i64) -> usize {
                 ) {
                     if outcome == "materialized" {
                         materialized += 1;
+                    } else if outcome == "no_selected_drafts" {
+                        let _ = db.add_activity_event(
+                            "warning",
+                            Some(rule.repository_id),
+                            None,
+                            "recurring_no_selected_drafts",
+                            &format!(
+                                "Recurring rule '{}' paused: no selected drafts remaining (will not fall back to FIFO).",
+                                rule.name
+                            ),
+                            None,
+                        );
                     } else if outcome == "skipped_empty" {
                         let _ = db.add_activity_event(
                             "info",

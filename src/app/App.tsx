@@ -29,9 +29,16 @@ import {
   ResizablePanel,
 } from "../components/ui";
 import { BrandMark } from "../design-system/icons/BrandMark";
-import { isAttentionStatus } from "../features/scheduling/scheduleUtils";
+import { summarizeDeliveryCounts } from "../lib/deliveryCounts";
 import { subscribeEvent } from "../lib/events";
-import { api, type QueueItem, type Repository, type Template } from "../lib/ipc";
+import {
+  api,
+  type DeliveryJob,
+  type QueueItem,
+  type Repository,
+  type RepositoryRemovalImpact,
+  type Template,
+} from "../lib/ipc";
 import { switchRepo } from "../lib/selection";
 
 const ActivityView = lazy(() =>
@@ -152,12 +159,7 @@ export default function App() {
   const repoSearchInputRef = useRef<HTMLInputElement | null>(null);
   const sidebarPanelRef = useRef<PanelImperativeHandle | null>(null);
 
-  const [repoToRemove, setRepoToRemove] = useState<{
-    id: number;
-    name: string;
-    draftCount: number;
-    scheduledCount: number;
-  } | null>(null);
+  const [repoToRemove, setRepoToRemove] = useState<RepositoryRemovalImpact | null>(null);
 
   // Responsive sidebar state
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => readStoredCollapsed());
@@ -172,34 +174,30 @@ export default function App() {
   const [schedulerBusy, setSchedulerBusy] = useState(false);
   const [todayItems, setTodayItems] = useState<QueueItem[]>([]);
   const [allScheduledItems, setAllScheduledItems] = useState<QueueItem[]>([]);
+  const [allDeliveryJobs, setAllDeliveryJobs] = useState<DeliveryJob[]>([]);
   const [outboxLoading, setOutboxLoading] = useState(true);
   const [outboxError, setOutboxError] = useState<string | null>(null);
 
-  const pausedCount = useMemo(
-    () => allScheduledItems.filter((i) => isAttentionStatus(i.status)).length,
-    [allScheduledItems],
+  const unifiedCounts = useMemo(
+    () => summarizeDeliveryCounts(allScheduledItems, allDeliveryJobs),
+    [allScheduledItems, allDeliveryJobs],
   );
-  const pendingCount = useMemo(
-    () => allScheduledItems.filter((i) => i.status === "Scheduled").length,
-    [allScheduledItems],
-  );
-  const nextScheduledTime = useMemo(() => {
-    const next = allScheduledItems
-      .filter((i) => i.status === "Scheduled" && i.scheduled_time != null)
-      .sort((a, b) => (a.scheduled_time ?? 0) - (b.scheduled_time ?? 0))[0];
-    return next?.scheduled_time ?? null;
-  }, [allScheduledItems]);
+  const pausedCount = unifiedCounts.attention;
+  const pendingCount = unifiedCounts.scheduled;
+  const nextScheduledTime = unifiedCounts.nextDeliveryTime;
 
   const repoCounts = useMemo(() => {
     const map = new Map<number, RepoBadgeCounts>();
-    for (const item of allScheduledItems) {
-      const current = map.get(item.repository_id) ?? { pending: 0, attention: 0 };
-      if (isAttentionStatus(item.status)) current.attention += 1;
-      else if (item.status === "Scheduled") current.pending += 1;
-      map.set(item.repository_id, current);
+    for (const repo of repositories) {
+      const repoItems = allScheduledItems.filter((i) => i.repository_id === repo.id);
+      const repoJobs = allDeliveryJobs.filter((j) => j.repository_id === repo.id);
+      const c = summarizeDeliveryCounts(repoItems, repoJobs);
+      if (c.scheduled > 0 || c.waiting > 0 || c.attention > 0) {
+        map.set(repo.id, { pending: c.scheduled + c.waiting, attention: c.attention });
+      }
     }
     return map;
-  }, [allScheduledItems]);
+  }, [repositories, allScheduledItems, allDeliveryJobs]);
 
   // Responsive breakpoint listener (< 900px overlay nav, 900–1099px compact rail)
   useEffect(() => {
@@ -287,10 +285,13 @@ export default function App() {
   const loadAllScheduledItems = useCallback(() => {
     setOutboxLoading(true);
     setOutboxError(null);
-    api
-      .listAllScheduledItems()
-      .then((items) => {
+    Promise.all([
+      api.listAllScheduledItems(),
+      api.listDeliveryJobs().catch(() => [] as DeliveryJob[]),
+    ])
+      .then(([items, jobs]) => {
         setAllScheduledItems(items);
+        setAllDeliveryJobs(jobs);
         setOutboxLoading(false);
       })
       .catch((e) => {
@@ -495,19 +496,32 @@ export default function App() {
 
   const handleRemoveRepoInit = useCallback(async (id: number, name: string) => {
     try {
-      const draftCount = await api.countDraftItems(id);
-      const scheduledCount = await api.countScheduledItems(id);
-      setRepoToRemove({ id, name, draftCount, scheduledCount });
+      const impact = await api.getRepositoryRemovalImpact(id);
+      setRepoToRemove(impact);
     } catch {
-      setRepoToRemove({ id, name, draftCount: 0, scheduledCount: 0 });
+      setRepoToRemove({
+        repository_id: id,
+        repository_name: name,
+        draft_count: 0,
+        scheduled_count: 0,
+        active_jobs_count: 0,
+        uncertain_count: 0,
+        running_count: 0,
+        recurring_rules_count: 0,
+        snapshots_count: 0,
+        referenced_snapshot_bytes: 0,
+        reclaimable_snapshot_bytes: 0,
+        can_remove: true,
+        block_reason: null,
+      });
     }
   }, []);
 
   const handleRemoveRepoConfirm = useCallback(async () => {
-    if (!repoToRemove) return;
+    if (!repoToRemove?.can_remove) return;
     try {
-      await api.removeRepository(repoToRemove.id);
-      if (repoId === repoToRemove.id) {
+      await api.removeRepository(repoToRemove.repository_id);
+      if (repoId === repoToRemove.repository_id) {
         setRepoId(null);
         setActiveBranch(null);
         setView("outbox");
@@ -691,6 +705,7 @@ export default function App() {
             <OutboxView
               allItems={allScheduledItems}
               todayItems={todayItems}
+              deliveryJobs={allDeliveryJobs}
               repositories={repositories}
               filter={outboxFilter}
               loading={outboxLoading}
@@ -829,7 +844,7 @@ export default function App() {
 
       <FeedbackToastStack items={toasts} onDismiss={dismissToast} />
 
-      {/* Repository removal confirmation (accessible AlertDialog) */}
+      {/* Repository removal impact confirmation (Phase 6C) */}
       <AlertDialog
         open={repoToRemove != null}
         onOpenChange={(openState) => {
@@ -838,16 +853,78 @@ export default function App() {
       >
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>Remove {repoToRemove?.name}?</AlertDialogTitle>
-            <AlertDialogDescription>
-              {repoToRemove && (repoToRemove.draftCount > 0 || repoToRemove.scheduledCount > 0)
-                ? `${repoToRemove.draftCount > 0 ? `${repoToRemove.draftCount} draft commit${repoToRemove.draftCount === 1 ? "" : "s"}` : ""}${repoToRemove.draftCount > 0 && repoToRemove.scheduledCount > 0 ? " and " : ""}${repoToRemove.scheduledCount > 0 ? `${repoToRemove.scheduledCount} scheduled commit${repoToRemove.scheduledCount === 1 ? "" : "s"}` : ""} will also be removed from GitOutbox. Your local repository and Git history will not be changed.`
-                : "The local repository will not be deleted. Only the GitOutbox entry is removed."}
+            <AlertDialogTitle>Remove {repoToRemove?.repository_name}?</AlertDialogTitle>
+            <AlertDialogDescription asChild>
+              {repoToRemove && (
+                <div className="space-y-3 text-[12px]">
+                  <p>
+                    Your local repository folder, Git history, and any snapshot blobs shared with
+                    other repositories will <strong>not</strong> be deleted.
+                  </p>
+                  <dl className="grid grid-cols-2 gap-x-4 gap-y-1.5 rounded-[8px] border border-[var(--color-border-subtle)] bg-[var(--color-workspace)] p-3 text-[11px] tabular-nums">
+                    <div className="flex justify-between">
+                      <dt className="text-[var(--color-tertiary)]">Drafts</dt>
+                      <dd className="font-medium text-[var(--color-text)]">
+                        {repoToRemove.draft_count}
+                      </dd>
+                    </div>
+                    <div className="flex justify-between">
+                      <dt className="text-[var(--color-tertiary)]">Scheduled</dt>
+                      <dd className="font-medium text-[var(--color-text)]">
+                        {repoToRemove.scheduled_count}
+                      </dd>
+                    </div>
+                    <div className="flex justify-between">
+                      <dt className="text-[var(--color-tertiary)]">Active jobs</dt>
+                      <dd className="font-medium text-[var(--color-text)]">
+                        {repoToRemove.active_jobs_count}
+                      </dd>
+                    </div>
+                    <div className="flex justify-between">
+                      <dt className="text-[var(--color-tertiary)]">Recurring rules</dt>
+                      <dd className="font-medium text-[var(--color-text)]">
+                        {repoToRemove.recurring_rules_count}
+                      </dd>
+                    </div>
+                    <div className="flex justify-between">
+                      <dt className="text-[var(--color-tertiary)]">Snapshots</dt>
+                      <dd className="font-medium text-[var(--color-text)]">
+                        {repoToRemove.snapshots_count}
+                      </dd>
+                    </div>
+                    <div className="flex justify-between">
+                      <dt className="text-[var(--color-tertiary)]">Reclaimable</dt>
+                      <dd className="font-medium text-[var(--color-text)]">
+                        {(repoToRemove.reclaimable_snapshot_bytes / 1024).toFixed(1)} KB
+                      </dd>
+                    </div>
+                    <div className="col-span-2 flex justify-between border-t border-[var(--color-border-subtle)] pt-1.5">
+                      <dt className="text-[var(--color-tertiary)]">Referenced snapshot storage</dt>
+                      <dd className="font-medium text-[var(--color-text)]">
+                        {(repoToRemove.referenced_snapshot_bytes / 1024).toFixed(1)} KB
+                      </dd>
+                    </div>
+                  </dl>
+                  {!repoToRemove.can_remove && (
+                    <p
+                      role="alert"
+                      className="rounded-[7px] border border-[color-mix(in_srgb,var(--color-error)_35%,transparent)] bg-[color-mix(in_srgb,var(--color-error)_10%,transparent)] px-3 py-2 text-[11px] text-[var(--color-error)]"
+                    >
+                      {repoToRemove.block_reason ||
+                        `Blocked: ${repoToRemove.running_count} running and ${repoToRemove.uncertain_count} uncertain operation(s) must finish or be resolved before removal.`}
+                    </p>
+                  )}
+                </div>
+              )}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>Cancel</AlertDialogCancel>
-            <AlertDialogAction variant="destructive" onClick={handleRemoveRepoConfirm}>
+            <AlertDialogAction
+              variant="destructive"
+              disabled={!repoToRemove?.can_remove}
+              onClick={handleRemoveRepoConfirm}
+            >
               Remove
             </AlertDialogAction>
           </AlertDialogFooter>

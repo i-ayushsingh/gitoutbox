@@ -45,6 +45,7 @@ export function AttemptHistorySection({ itemId }: { itemId: number }) {
   const [loading, setLoading] = useState(true);
   const [busyId, setBusyId] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [remoteNote, setRemoteNote] = useState<string | null>(null);
   const [confirmAction, setConfirmAction] = useState<{
     attempt: ExecutionAttempt;
     resolution: "confirm_pushed" | "confirm_not_committed";
@@ -79,6 +80,21 @@ export function AttemptHistorySection({ itemId }: { itemId: number }) {
     }
   };
 
+  const handleCheckRemote = async (attemptId: number) => {
+    setBusyId(attemptId);
+    setError(null);
+    setRemoteNote(null);
+    try {
+      const res = await api.checkRemoteForItem(itemId);
+      setRemoteNote(res.detail);
+      load();
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setBusyId(null);
+    }
+  };
+
   if (loading) {
     return (
       <div className="mt-5 border-t border-[var(--color-border-subtle)] pt-4 text-[11px] text-[var(--color-tertiary)]">
@@ -105,6 +121,11 @@ export function AttemptHistorySection({ itemId }: { itemId: number }) {
       {error && (
         <p role="alert" className="mb-2 text-[11px] text-[var(--color-error)] break-words">
           {error}
+        </p>
+      )}
+      {remoteNote && (
+        <p role="status" className="mb-2 text-[11px] text-[var(--color-secondary)] break-words">
+          {remoteNote}
         </p>
       )}
 
@@ -173,22 +194,33 @@ export function AttemptHistorySection({ itemId }: { itemId: number }) {
                     </Button>
                   )}
                   {hasConfirmedCommit && a.post_commit_head && (
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      className="h-6 px-2 text-[10px]"
-                      disabled={busyId === a.id}
-                      onClick={() =>
-                        setConfirmAction({
-                          attempt: a,
-                          resolution: "confirm_pushed",
-                          title: "Confirm commit is on remote?",
-                          description: `Only confirm after verifying commit ${a.post_commit_head?.slice(0, 10)} exists on the remote branch. This marks delivery complete without pushing again. Historical evidence is preserved.`,
-                        })
-                      }
-                    >
-                      Confirm pushed
-                    </Button>
+                    <>
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        className="h-6 px-2 text-[10px]"
+                        disabled={busyId === a.id}
+                        onClick={() => void handleCheckRemote(a.id)}
+                      >
+                        Check remote
+                      </Button>
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        className="h-6 px-2 text-[10px]"
+                        disabled={busyId === a.id}
+                        onClick={() =>
+                          setConfirmAction({
+                            attempt: a,
+                            resolution: "confirm_pushed",
+                            title: "Confirm commit is on remote?",
+                            description: `Only confirm after verifying commit ${a.post_commit_head?.slice(0, 10)} exists on the remote branch. This marks delivery complete without pushing again. Historical evidence is preserved.`,
+                          })
+                        }
+                      >
+                        Confirm pushed
+                      </Button>
+                    </>
                   )}
                   <Button
                     variant="ghost"

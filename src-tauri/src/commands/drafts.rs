@@ -1,6 +1,7 @@
 //! Template, draft queue item, and snapshot IPC commands.
 
 use crate::db::{Db, DraftSnapshot, SnapshotStorageUsage};
+use crate::error::{AppError, AppResult};
 use crate::snapshot_store::{
     GcResultDto, SnapshotComparisonDto, SnapshotStatusDto, SnapshotStore, ORPHAN_GRACE_SECONDS,
 };
@@ -21,41 +22,33 @@ fn template_to_dto(t: crate::db::Template) -> TemplateDto {
 }
 
 #[tauri::command]
-pub async fn list_templates(db: State<'_, Db>) -> Result<Vec<TemplateDto>, String> {
+pub async fn list_templates(db: State<'_, Db>) -> AppResult<Vec<TemplateDto>> {
     db.list_templates()
         .map(|ts| ts.into_iter().map(template_to_dto).collect())
-        .map_err(|e| e.to_string())
+        .map_err(AppError::from_db_err)
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub async fn create_template(
-    db: State<'_, Db>,
-    name: String,
-    template: String,
-) -> Result<(), String> {
+pub async fn create_template(db: State<'_, Db>, name: String, template: String) -> AppResult<()> {
     db.create_template(&name, &template)
-        .map_err(|e| e.to_string())
+        .map_err(AppError::from_db_err)
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub async fn update_template(
-    db: State<'_, Db>,
-    name: String,
-    template: String,
-) -> Result<(), String> {
+pub async fn update_template(db: State<'_, Db>, name: String, template: String) -> AppResult<()> {
     db.update_template(&name, &template)
-        .map_err(|e| e.to_string())
+        .map_err(AppError::from_db_err)
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub async fn duplicate_template(db: State<'_, Db>, source_name: String) -> Result<String, String> {
+pub async fn duplicate_template(db: State<'_, Db>, source_name: String) -> AppResult<String> {
     db.duplicate_template(&source_name)
-        .map_err(|e| e.to_string())
+        .map_err(AppError::from_db_err)
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub async fn delete_template(db: State<'_, Db>, name: String) -> Result<(), String> {
-    db.delete_template(&name).map_err(|e| e.to_string())
+pub async fn delete_template(db: State<'_, Db>, name: String) -> AppResult<()> {
+    db.delete_template(&name).map_err(AppError::from_db_err)
 }
 
 #[derive(Serialize)]
@@ -136,7 +129,7 @@ pub async fn create_queue_item(
     files: Vec<crate::db::QueueItemFile>,
     title: String,
     commit_message: String,
-) -> Result<i64, String> {
+) -> AppResult<i64> {
     db.create_queue_item(
         repository_id,
         &target_branch,
@@ -144,7 +137,7 @@ pub async fn create_queue_item(
         &commit_message,
         &files,
     )
-    .map_err(|e| e.to_string())
+    .map_err(AppError::from_db_err)
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -153,37 +146,37 @@ pub async fn batch_create_queue_items(
     repository_id: i64,
     target_branch: String,
     items: Vec<crate::db::BatchItem>,
-) -> Result<BatchResultDto, String> {
+) -> AppResult<BatchResultDto> {
     db.batch_create_queue_items(repository_id, &target_branch, &items)
         .map(|r| BatchResultDto {
             created_ids: r.created_ids,
             count: r.count,
         })
-        .map_err(|e| e.to_string())
+        .map_err(AppError::from_db_err)
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub async fn get_queue_item(db: State<'_, Db>, id: i64) -> Result<QueueItemDto, String> {
+pub async fn get_queue_item(db: State<'_, Db>, id: i64) -> AppResult<QueueItemDto> {
     db.get_queue_item(id)
         .map(item_to_dto)
-        .map_err(|e| e.to_string())
+        .map_err(AppError::from_db_err)
 }
 
 #[tauri::command(rename_all = "snake_case")]
 pub async fn list_queue_items(
     db: State<'_, Db>,
     repository_id: i64,
-) -> Result<Vec<QueueItemDto>, String> {
+) -> AppResult<Vec<QueueItemDto>> {
     db.list_queue_items(repository_id)
         .map(|is| is.into_iter().map(item_to_dto).collect())
-        .map_err(|e| e.to_string())
+        .map_err(AppError::from_db_err)
 }
 
 #[tauri::command(rename_all = "snake_case")]
 pub async fn list_assigned_files(
     db: State<'_, Db>,
     repository_id: i64,
-) -> Result<Vec<AssignedFileDto>, String> {
+) -> AppResult<Vec<AssignedFileDto>> {
     db.list_assigned_files(repository_id)
         .map(|fs| {
             fs.into_iter()
@@ -194,7 +187,7 @@ pub async fn list_assigned_files(
                 })
                 .collect()
         })
-        .map_err(|e| e.to_string())
+        .map_err(AppError::from_db_err)
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -202,7 +195,7 @@ pub async fn check_file_conflicts(
     db: State<'_, Db>,
     repository_id: i64,
     paths: Vec<String>,
-) -> Result<Vec<FileConflictDto>, String> {
+) -> AppResult<Vec<FileConflictDto>> {
     db.check_file_conflicts(repository_id, &paths)
         .map(|cs| {
             cs.into_iter()
@@ -213,7 +206,7 @@ pub async fn check_file_conflicts(
                 })
                 .collect()
         })
-        .map_err(|e| e.to_string())
+        .map_err(AppError::from_db_err)
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -222,9 +215,9 @@ pub async fn update_queue_item(
     id: i64,
     title: String,
     commit_message: String,
-) -> Result<(), String> {
+) -> AppResult<()> {
     db.update_queue_item(id, &title, &commit_message)
-        .map_err(|e| e.to_string())
+        .map_err(AppError::from_db_err)
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -235,7 +228,7 @@ pub async fn update_queue_item_full(
     target_branch: String,
     files: Vec<crate::db::QueueItemFile>,
     confirm_refingerprint: Option<bool>,
-) -> Result<(), String> {
+) -> AppResult<()> {
     db.update_queue_item_full_checked(
         id,
         &commit_message,
@@ -243,19 +236,22 @@ pub async fn update_queue_item_full(
         &files,
         confirm_refingerprint.unwrap_or(false),
     )
-    .map_err(|e| e.to_string())
+    .map_err(AppError::from_db_err)
 }
 
 #[tauri::command]
-pub async fn remove_queue_item(db: State<'_, Db>, id: i64) -> Result<(), String> {
-    db.remove_queue_item(id).map_err(|e| e.to_string())
+pub async fn remove_queue_item(db: State<'_, Db>, id: i64) -> AppResult<()> {
+    db.remove_queue_item(id).map_err(AppError::from_db_err)
 }
 
-fn snapshot_store(app: &tauri::AppHandle) -> Result<SnapshotStore, String> {
-    let dir = app
-        .path()
-        .app_data_dir()
-        .map_err(|e| format!("Failed resolving app data dir: {e}"))?;
+fn snapshot_store(app: &tauri::AppHandle) -> AppResult<SnapshotStore> {
+    let dir = app.path().app_data_dir().map_err(|e| {
+        AppError::validation(
+            "PATH_RESOLVE_FAILED",
+            format!("Failed resolving app data dir: {e}"),
+            "Verify application storage permissions.",
+        )
+    })?;
     Ok(SnapshotStore::new(&dir))
 }
 
@@ -264,12 +260,22 @@ pub async fn create_draft_snapshot(
     app: tauri::AppHandle,
     db: State<'_, Db>,
     item_id: i64,
-) -> Result<DraftSnapshot, String> {
+) -> AppResult<DraftSnapshot> {
     let db = db.inner().clone();
     let store = snapshot_store(&app)?;
-    tauri::async_runtime::spawn_blocking(move || store.capture_for_item(&db, item_id))
-        .await
-        .map_err(|e| format!("Task join error: {e}"))?
+    tauri::async_runtime::spawn_blocking(move || {
+        store
+            .capture_for_item(&db, item_id)
+            .map_err(|e| AppError::from_ipc_str("SNAPSHOT_FAILED", e))
+    })
+    .await
+    .map_err(|e| {
+        AppError::validation(
+            "TASK_JOIN_ERROR",
+            format!("Task join error: {e}"),
+            "Retry capturing snapshot.",
+        )
+    })?
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -277,12 +283,22 @@ pub async fn get_snapshot_status(
     app: tauri::AppHandle,
     db: State<'_, Db>,
     item_id: i64,
-) -> Result<SnapshotStatusDto, String> {
+) -> AppResult<SnapshotStatusDto> {
     let db = db.inner().clone();
     let store = snapshot_store(&app)?;
-    tauri::async_runtime::spawn_blocking(move || store.get_status(&db, item_id))
-        .await
-        .map_err(|e| format!("Task join error: {e}"))?
+    tauri::async_runtime::spawn_blocking(move || {
+        store
+            .get_status(&db, item_id)
+            .map_err(|e| AppError::from_ipc_str("SNAPSHOT_STATUS_FAILED", e))
+    })
+    .await
+    .map_err(|e| {
+        AppError::validation(
+            "TASK_JOIN_ERROR",
+            format!("Task join error: {e}"),
+            "Retry checking snapshot status.",
+        )
+    })?
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -290,12 +306,22 @@ pub async fn compare_snapshot_to_worktree(
     app: tauri::AppHandle,
     db: State<'_, Db>,
     item_id: i64,
-) -> Result<SnapshotComparisonDto, String> {
+) -> AppResult<SnapshotComparisonDto> {
     let db = db.inner().clone();
     let store = snapshot_store(&app)?;
-    tauri::async_runtime::spawn_blocking(move || store.compare_to_worktree(&db, item_id))
-        .await
-        .map_err(|e| format!("Task join error: {e}"))?
+    tauri::async_runtime::spawn_blocking(move || {
+        store
+            .compare_to_worktree(&db, item_id)
+            .map_err(|e| AppError::from_ipc_str("SNAPSHOT_COMPARE_FAILED", e))
+    })
+    .await
+    .map_err(|e| {
+        AppError::validation(
+            "TASK_JOIN_ERROR",
+            format!("Task join error: {e}"),
+            "Retry comparing snapshot.",
+        )
+    })?
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -304,14 +330,22 @@ pub async fn diff_snapshot_file(
     db: State<'_, Db>,
     item_id: i64,
     file_path: String,
-) -> Result<super::diff::FileDiffDto, String> {
+) -> AppResult<super::diff::FileDiffDto> {
     let db = db.inner().clone();
     let store = snapshot_store(&app)?;
     tauri::async_runtime::spawn_blocking(move || {
-        store.diff_file_to_worktree(&db, item_id, &file_path)
+        store
+            .diff_file_to_worktree(&db, item_id, &file_path)
+            .map_err(|e| AppError::from_ipc_str("SNAPSHOT_DIFF_FAILED", e))
     })
     .await
-    .map_err(|e| format!("Task join error: {e}"))?
+    .map_err(|e| {
+        AppError::validation(
+            "TASK_JOIN_ERROR",
+            format!("Task join error: {e}"),
+            "Retry loading snapshot diff.",
+        )
+    })?
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -319,24 +353,45 @@ pub async fn revise_draft_snapshot(
     app: tauri::AppHandle,
     db: State<'_, Db>,
     item_id: i64,
-) -> Result<DraftSnapshot, String> {
+) -> AppResult<DraftSnapshot> {
     let db = db.inner().clone();
     let store = snapshot_store(&app)?;
-    tauri::async_runtime::spawn_blocking(move || store.capture_for_item(&db, item_id))
-        .await
-        .map_err(|e| format!("Task join error: {e}"))?
+    tauri::async_runtime::spawn_blocking(move || {
+        store
+            .capture_for_item(&db, item_id)
+            .map_err(|e| AppError::from_ipc_str("SNAPSHOT_REVISE_FAILED", e))
+    })
+    .await
+    .map_err(|e| {
+        AppError::validation(
+            "TASK_JOIN_ERROR",
+            format!("Task join error: {e}"),
+            "Retry revising snapshot.",
+        )
+    })?
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub async fn get_snapshot_storage_usage(db: State<'_, Db>) -> Result<SnapshotStorageUsage, String> {
-    db.get_snapshot_storage_usage().map_err(|e| e.to_string())
+pub async fn get_snapshot_storage_usage(db: State<'_, Db>) -> AppResult<SnapshotStorageUsage> {
+    db.get_snapshot_storage_usage()
+        .map_err(AppError::from_db_err)
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub async fn gc_snapshots(app: tauri::AppHandle, db: State<'_, Db>) -> Result<GcResultDto, String> {
+pub async fn gc_snapshots(app: tauri::AppHandle, db: State<'_, Db>) -> AppResult<GcResultDto> {
     let db = db.inner().clone();
     let store = snapshot_store(&app)?;
-    tauri::async_runtime::spawn_blocking(move || store.gc_orphans(&db, ORPHAN_GRACE_SECONDS))
-        .await
-        .map_err(|e| format!("Task join error: {e}"))?
+    tauri::async_runtime::spawn_blocking(move || {
+        store
+            .gc_orphans(&db, ORPHAN_GRACE_SECONDS)
+            .map_err(|e| AppError::from_ipc_str("SNAPSHOT_GC_FAILED", e))
+    })
+    .await
+    .map_err(|e| {
+        AppError::validation(
+            "TASK_JOIN_ERROR",
+            format!("Task join error: {e}"),
+            "Retry garbage collection.",
+        )
+    })?
 }

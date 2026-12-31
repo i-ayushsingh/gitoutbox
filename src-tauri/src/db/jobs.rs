@@ -29,6 +29,20 @@ pub struct DeliveryJob {
     pub updated_at: i64,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BulkRescheduleSkipped {
+    pub id: i64,
+    pub kind: String, // "item" | "job"
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BulkRescheduleResult {
+    pub updated_items: Vec<i64>,
+    pub updated_jobs: Vec<i64>,
+    pub skipped: Vec<BulkRescheduleSkipped>,
+}
+
 const JOB_COLS: &str = "id, idempotency_key, job_kind, repository_id, queue_item_id,
     depends_on_job_id, target_branch, remote_name, remote_url_sanitized, target_commit_oid,
     status, scheduled_time, schedule_kind, timezone, commit_outcome, push_outcome,
@@ -498,22 +512,168 @@ impl Db {
     }
 
     pub fn reschedule_delivery_job(&self, job_id: i64, new_time: i64) -> rusqlite::Result<()> {
-        let conn = self.conn()?;
-        let status: String = conn.query_row(
-            "SELECT status FROM delivery_jobs WHERE id = ?1",
+        let mut conn = self.conn()?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let (status, depends_on): (String, Option<i64>) = tx.query_row(
+            "SELECT status, depends_on_job_id FROM delivery_jobs WHERE id = ?1",
             [job_id],
-            |r| r.get(0),
+            |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
         if !matches!(status.as_str(), "pending" | "waiting_dependency" | "paused") {
             return Err(constraint(format!(
                 "Cannot reschedule delivery job in status '{status}'."
             )));
         }
-        conn.execute(
+        if let Some(up_id) = depends_on {
+            if let Ok((up_status, up_time)) = tx.query_row(
+                "SELECT status, scheduled_time FROM delivery_jobs WHERE id = ?1",
+                [up_id],
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<i64>>(1)?)),
+            ) {
+                if up_status != "completed" {
+                    if let Some(ut) = up_time {
+                        if new_time < ut {
+                            return Err(constraint(format!(
+                                "Cannot schedule job #{job_id} earlier than uncompleted dependency job #{up_id}."
+                            )));
+                        }
+                    }
+                }
+            }
+        }
+        tx.execute(
             "UPDATE delivery_jobs SET scheduled_time = ?1, updated_at = ?2 WHERE id = ?3",
             (new_time, now_secs(), job_id),
         )?;
+        tx.commit()?;
         Ok(())
+    }
+
+    /// Revalidate and reschedule a batch of legacy `queue_items` and independent `delivery_jobs`.
+    /// Never modifies completed, executing, or uncertain entries; reports per-entry exclusions.
+    pub fn bulk_reschedule_deliveries(
+        &self,
+        item_assignments: &[(i64, i64)],
+        job_assignments: &[(i64, i64)],
+    ) -> rusqlite::Result<BulkRescheduleResult> {
+        let mut conn = self.conn()?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let now = now_secs();
+        let mut updated_items = Vec::new();
+        let mut updated_jobs = Vec::new();
+        let mut skipped = Vec::new();
+
+        for &(item_id, new_time) in item_assignments {
+            let row: Option<(String, Option<i64>)> = tx
+                .query_row(
+                    "SELECT status, scheduled_time FROM queue_items WHERE id = ?1",
+                    [item_id],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .ok();
+            let Some((status, current_time)) = row else {
+                skipped.push(BulkRescheduleSkipped {
+                    id: item_id,
+                    kind: "item".to_string(),
+                    reason: "Item no longer exists.".to_string(),
+                });
+                continue;
+            };
+            if status != "Scheduled" && status != "Paused" {
+                skipped.push(BulkRescheduleSkipped {
+                    id: item_id,
+                    kind: "item".to_string(),
+                    reason: format!("Status '{status}' cannot be bulk rescheduled."),
+                });
+                continue;
+            }
+            if current_time == Some(new_time) {
+                skipped.push(BulkRescheduleSkipped {
+                    id: item_id,
+                    kind: "item".to_string(),
+                    reason: "Proposed time matches current scheduled time.".to_string(),
+                });
+                continue;
+            }
+            tx.execute(
+                "UPDATE queue_items SET scheduled_time = ?1, updated_at = ?2 WHERE id = ?3",
+                (new_time, now, item_id),
+            )?;
+            updated_items.push(item_id);
+        }
+
+        // Build map of proposed times for dependency validation across the batch.
+        let proposed_jobs: std::collections::HashMap<i64, i64> =
+            job_assignments.iter().copied().collect();
+
+        for &(job_id, new_time) in job_assignments {
+            let row: Option<(String, Option<i64>, Option<i64>)> = tx
+                .query_row(
+                    "SELECT status, scheduled_time, depends_on_job_id FROM delivery_jobs WHERE id = ?1",
+                    [job_id],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )
+                .ok();
+            let Some((status, current_time, depends_on)) = row else {
+                skipped.push(BulkRescheduleSkipped {
+                    id: job_id,
+                    kind: "job".to_string(),
+                    reason: "Delivery job no longer exists.".to_string(),
+                });
+                continue;
+            };
+            if !matches!(status.as_str(), "pending" | "waiting_dependency" | "paused") {
+                skipped.push(BulkRescheduleSkipped {
+                    id: job_id,
+                    kind: "job".to_string(),
+                    reason: format!("Job status '{status}' cannot be bulk rescheduled."),
+                });
+                continue;
+            }
+            if current_time == Some(new_time) {
+                skipped.push(BulkRescheduleSkipped {
+                    id: job_id,
+                    kind: "job".to_string(),
+                    reason: "Proposed time matches current scheduled time.".to_string(),
+                });
+                continue;
+            }
+            if let Some(up_id) = depends_on {
+                if let Ok((up_status, up_db_time)) = tx.query_row(
+                    "SELECT status, scheduled_time FROM delivery_jobs WHERE id = ?1",
+                    [up_id],
+                    |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<i64>>(1)?)),
+                ) {
+                    let effective_up_time = proposed_jobs.get(&up_id).copied().or(up_db_time);
+                    if up_status != "completed" {
+                        if let Some(ut) = effective_up_time {
+                            if new_time < ut {
+                                skipped.push(BulkRescheduleSkipped {
+                                    id: job_id,
+                                    kind: "job".to_string(),
+                                    reason: format!(
+                                        "Earlier than uncompleted dependency job #{up_id}."
+                                    ),
+                                });
+                                continue;
+                            }
+                        }
+                    }
+                }
+            }
+            tx.execute(
+                "UPDATE delivery_jobs SET scheduled_time = ?1, updated_at = ?2 WHERE id = ?3",
+                (new_time, now, job_id),
+            )?;
+            updated_jobs.push(job_id);
+        }
+
+        tx.commit()?;
+        Ok(BulkRescheduleResult {
+            updated_items,
+            updated_jobs,
+            skipped,
+        })
     }
 
     /// Summary counts for graceful shutdown warning dialog (Phase 5I).

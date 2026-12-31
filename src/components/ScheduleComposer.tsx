@@ -17,8 +17,8 @@ import { useAppearance } from "../design-system/themes/themeEngine";
 import { DirtyConfirmDialog } from "../features/composer/CommitMessageEditor";
 import {
   computeDefaultScheduleAnchor,
-  describeDeliveryMode,
   type Distribution,
+  describeDeliveryMode,
   formatDateTime,
   formatDeliveryModeLabel,
   formatDuration,
@@ -34,7 +34,7 @@ import {
   toEpochSeconds,
   validateSchedulePreviewResponse,
 } from "../features/scheduling/scheduleUtils";
-import { api, type QueueItem, type ScheduleAssignment } from "../lib/ipc";
+import { api, type QueueItem, type RemoteInfo, type ScheduleAssignment } from "../lib/ipc";
 import { cn } from "../lib/utils";
 import { Badge, Button, IconButton, Input } from "./ui";
 
@@ -50,15 +50,19 @@ type LayoutTier = "narrow" | "medium" | "wide";
 export function ScheduleComposer({
   open,
   drafts,
+  repositoryId,
   onClose,
   onConfirm,
   onOpenSettings,
+  onDeliveryWorkflowDone,
 }: {
   open: boolean;
   drafts: QueueItem[];
+  repositoryId?: number;
   onClose: () => void;
   onConfirm: (assignments: ScheduleAssignment[]) => Promise<void>;
   onOpenSettings?: () => void;
+  onDeliveryWorkflowDone?: () => void;
 }) {
   const { timeFormat } = useAppearance();
   const initialReschedTime =
@@ -109,6 +113,12 @@ export function ScheduleComposer({
   const [seed, setSeed] = useState(4217);
 
   const [executionMode, setExecutionMode] = useState<string>("commit_only");
+  const [deliveryOp, setDeliveryOp] = useState<"default" | "independent" | "batch_push_at_end">(
+    "default",
+  );
+  const [remotes, setRemotes] = useState<RemoteInfo[]>([]);
+  const [pushRemote, setPushRemote] = useState("origin");
+  const [pushTimeOffsetMins, setPushTimeOffsetMins] = useState(30);
   const [narrowPane, setNarrowPane] = useState<"drafts" | "config" | "preview">("config");
   const [layoutTier, setLayoutTier] = useState<LayoutTier>(() => {
     if (typeof window === "undefined") return "wide";
@@ -178,7 +188,18 @@ export function ScheduleComposer({
       .getExecutionMode()
       .then((m) => setExecutionMode(m || "commit_only"))
       .catch(() => {});
-  }, [open, drafts]);
+    if (repositoryId) {
+      api
+        .listRemotes(repositoryId)
+        .then((rs) => {
+          setRemotes(rs);
+          if (rs[0]) setPushRemote(rs[0].name);
+        })
+        .catch(() => setRemotes([]));
+    }
+    setDeliveryOp("default");
+    setPushTimeOffsetMins(30);
+  }, [open, drafts, repositoryId]);
 
   // Callback ref ensures ResizeObserver attaches immediately when the dialog mounts.
   useEffect(() => {
@@ -465,7 +486,36 @@ export function ScheduleComposer({
     setSaving(true);
     setSaveError(null);
     try {
-      await onConfirm(preview);
+      const effectiveRepoId = repositoryId ?? orderedDrafts[0]?.repository_id;
+      const lastCommitTs = Math.max(...preview.map((a) => a.scheduled_time));
+      const pushTs = lastCommitTs + Math.max(0, pushTimeOffsetMins) * 60;
+
+      if (deliveryOp === "independent" && effectiveRepoId && preview.length === 1) {
+        const first = orderedDrafts[0];
+        await api.scheduleCommitAndPushIndependent({
+          repository_id: effectiveRepoId,
+          queue_item_id: first.id,
+          target_branch: first.target_branch,
+          remote_name: pushRemote,
+          commit_time: preview[0].scheduled_time,
+          push_time: pushTs,
+        });
+        onDeliveryWorkflowDone?.();
+      } else if (deliveryOp === "batch_push_at_end" && effectiveRepoId && preview.length >= 1) {
+        await api.scheduleBatchCommitAndPushAtEnd({
+          repository_id: effectiveRepoId,
+          items: preview.map((a) => ({
+            queue_item_id: a.item_id,
+            target_branch: draftLookup.get(a.item_id)?.target_branch ?? "main",
+            scheduled_time: a.scheduled_time,
+          })),
+          remote_name: pushRemote,
+          push_time: pushTs,
+        });
+        onDeliveryWorkflowDone?.();
+      } else {
+        await onConfirm(preview);
+      }
       setDirty(false);
       setConfirmDiscard(false);
     } catch (e) {
@@ -917,8 +967,80 @@ export function ScheduleComposer({
         </div>
       )}
 
-      {/* Timezone & Delivery Operation Transparency */}
-      <div className="space-y-2 rounded-[9px] border border-[var(--color-border-subtle)] bg-[var(--color-surface)] p-3 text-[12px]">
+      {/* Timezone & Unified Delivery Operation (Phase 6C) */}
+      <div className="space-y-2.5 rounded-[9px] border border-[var(--color-border-subtle)] bg-[var(--color-surface)] p-3 text-[12px]">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <label htmlFor="sched-delivery-op" className="font-medium text-[var(--color-text)]">
+            Delivery operation
+          </label>
+          <select
+            id="sched-delivery-op"
+            value={deliveryOp}
+            onChange={(e) => {
+              setDeliveryOp(e.target.value as "default" | "independent" | "batch_push_at_end");
+              setDirty(true);
+            }}
+            className="h-7 rounded-[7px] border border-[var(--color-border)] bg-[var(--color-workspace)] px-2 text-[11px] text-[var(--color-text)]"
+          >
+            <option value="default">Default ({formatDeliveryModeLabel(executionMode)})</option>
+            {orderedDrafts.length === 1 && (
+              <option value="independent">Independent commit &amp; push jobs</option>
+            )}
+            <option value="batch_push_at_end">
+              {orderedDrafts.length === 1
+                ? "Commit & scheduled push job"
+                : "Commit multiple & push once at end"}
+            </option>
+          </select>
+        </div>
+
+        {deliveryOp !== "default" && (
+          <div className="grid grid-cols-2 gap-2 rounded-[7px] border border-[var(--color-border-subtle)] bg-[var(--color-workspace)] p-2.5 text-[11px]">
+            <label htmlFor="sched-push-remote" className="space-y-1">
+              <span className="text-[var(--color-secondary)]">Remote</span>
+              {remotes.length > 0 ? (
+                <select
+                  id="sched-push-remote"
+                  value={pushRemote}
+                  onChange={(e) => setPushRemote(e.target.value)}
+                  className="h-7 w-full rounded-[6px] border border-[var(--color-border)] bg-[var(--color-surface)] px-1.5 text-[11px] text-[var(--color-text)]"
+                >
+                  {remotes.map((r) => (
+                    <option key={r.name} value={r.name}>
+                      {r.name} ({r.sanitized_url || "remote"})
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <Input
+                  id="sched-push-remote"
+                  value={pushRemote}
+                  onChange={(e) => setPushRemote(e.target.value)}
+                  className="h-7 text-[11px]"
+                />
+              )}
+            </label>
+            <label htmlFor="sched-push-offset" className="space-y-1">
+              <span className="text-[var(--color-secondary)]">
+                Push delay after last commit (min)
+              </span>
+              <Input
+                id="sched-push-offset"
+                type="number"
+                min={0}
+                max={10080}
+                value={pushTimeOffsetMins}
+                onChange={(e) => setPushTimeOffsetMins(Math.max(0, Number(e.target.value) || 0))}
+                className="h-7 text-[11px] tabular-nums"
+              />
+            </label>
+            <p className="col-span-2 text-[10px] text-[var(--color-tertiary)]">
+              Creates durable commit job(s) plus a dependent push job targeting the verified commit
+              OID (never force-pushes).
+            </p>
+          </div>
+        )}
+
         <div className="flex items-center gap-2 text-[var(--color-secondary)]">
           <Globe className="size-3.5 shrink-0 text-[var(--color-tertiary)]" aria-hidden="true" />
           <span>Local timezone:</span>
@@ -926,35 +1048,42 @@ export function ScheduleComposer({
             {timezoneLabel}
           </span>
         </div>
-        <div className="flex items-start gap-2 text-[var(--color-secondary)]">
-          <Clock
-            className="mt-0.5 size-3.5 shrink-0 text-[var(--color-tertiary)]"
-            aria-hidden="true"
-          />
-          <div className="min-w-0 flex-1">
-            <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5">
-              <span className="font-medium text-[var(--color-text)]">
-                Delivery mode: {formatDeliveryModeLabel(executionMode)}
-              </span>
-              {onOpenSettings && (
-                <button
-                  type="button"
-                  onClick={requestOpenSettings}
-                  className="cursor-pointer text-[11px] font-medium text-[var(--color-accent)] hover:underline"
-                >
-                  Change in Settings
-                </button>
-              )}
+        {deliveryOp === "default" && (
+          <div className="flex items-start gap-2 text-[var(--color-secondary)]">
+            <Clock
+              className="mt-0.5 size-3.5 shrink-0 text-[var(--color-tertiary)]"
+              aria-hidden="true"
+            />
+            <div className="min-w-0 flex-1">
+              <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5">
+                <span className="font-medium text-[var(--color-text)]">
+                  Delivery mode: {formatDeliveryModeLabel(executionMode)}
+                </span>
+                {onOpenSettings && (
+                  <button
+                    type="button"
+                    onClick={requestOpenSettings}
+                    className="cursor-pointer text-[11px] font-medium text-[var(--color-accent)] hover:underline"
+                  >
+                    Change in Settings
+                  </button>
+                )}
+              </div>
+              <p className="mt-0.5 text-[11px] leading-relaxed text-[var(--color-tertiary)]">
+                Inherited from app default (Settings &rarr; Scheduling).{" "}
+                {describeDeliveryMode(executionMode)}
+              </p>
             </div>
-            <p className="mt-0.5 text-[11px] leading-relaxed text-[var(--color-tertiary)]">
-              Inherited from app default (Settings &rarr; Scheduling).{" "}
-              {describeDeliveryMode(executionMode)}
-            </p>
           </div>
-        </div>
+        )}
+        {mode === "window" && windowStart > windowEnd && (
+          <p className="rounded-[6px] border border-[color-mix(in_srgb,var(--color-warning)_30%,transparent)] bg-[color-mix(in_srgb,var(--color-warning)_8%,transparent)] px-2 py-1 text-[11px] text-[var(--color-warning)]">
+            Start time is later than end time. Same-day windows require start earlier than end.
+          </p>
+        )}
         <p className="text-[11px] text-[var(--color-tertiary)]">
-          Planned execution times depend on GitOutbox running, repository safety checks, and
-          computer availability. Scheduled deliveries do not execute while the app is closed.
+          Times use your OS local timezone (DST transitions resolved automatically). Scheduled
+          deliveries require GitOutbox running and obey your missed-schedule policy if delayed.
         </p>
       </div>
     </div>

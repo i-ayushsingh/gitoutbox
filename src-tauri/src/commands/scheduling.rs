@@ -2,6 +2,7 @@
 
 use super::drafts::{item_to_dto, QueueItemDto};
 use crate::db::Db;
+use crate::error::{AppError, AppResult};
 use crate::snapshot_store::SnapshotStore;
 use tauri::{Manager, State};
 
@@ -18,33 +19,43 @@ pub async fn schedule_items(
     repository_id: i64,
     assignments: Vec<ScheduleAssignmentInput>,
     repo_path: String,
-) -> Result<(), String> {
+) -> AppResult<()> {
     let db = db.inner().clone();
-    let app_data = app
-        .path()
-        .app_data_dir()
-        .map_err(|e| format!("Failed resolving app data dir: {e}"))?;
+    let app_data = app.path().app_data_dir().map_err(|e| {
+        AppError::validation(
+            "PATH_RESOLVE_FAILED",
+            format!("Failed resolving app data dir: {e}"),
+            "Verify application storage permissions.",
+        )
+    })?;
     let pairs: Vec<(i64, i64)> = assignments
         .iter()
         .map(|a| (a.item_id, a.scheduled_time))
         .collect();
     tauri::async_runtime::spawn_blocking(move || {
-        // Phase 5D review finding #1: block scheduling of any corrupted,
-        // missing, or unsupported snapshot-backed draft before touching DB state.
         let store = SnapshotStore::new(&app_data);
         for &(item_id, _) in &pairs {
-            store.validate_schedulable(&db, item_id)?;
+            store
+                .validate_schedulable(&db, item_id)
+                .map_err(|e| AppError::from_ipc_str("SNAPSHOT_NOT_SCHEDULABLE", e))?;
         }
         db.schedule_items_with_fingerprints(repository_id, &pairs, &repo_path)
-            .map_err(|e| e.to_string())
+            .map_err(AppError::from_db_err)
     })
     .await
-    .map_err(|e| format!("Task join error: {e}"))?
+    .map_err(|e| {
+        AppError::validation(
+            "TASK_JOIN_ERROR",
+            format!("Task join error: {e}"),
+            "Retry scheduling.",
+        )
+    })?
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub async fn unschedule_items(db: State<'_, Db>, item_ids: Vec<i64>) -> Result<(), String> {
-    db.unschedule_items(&item_ids).map_err(|e| e.to_string())
+pub async fn unschedule_items(db: State<'_, Db>, item_ids: Vec<i64>) -> AppResult<()> {
+    db.unschedule_items(&item_ids)
+        .map_err(AppError::from_db_err)
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -53,10 +64,10 @@ pub async fn list_scheduled_items(
     repository_id: i64,
     from_time: i64,
     to_time: i64,
-) -> Result<Vec<QueueItemDto>, String> {
+) -> AppResult<Vec<QueueItemDto>> {
     db.list_scheduled_items(repository_id, from_time, to_time)
         .map(|is| is.into_iter().map(item_to_dto).collect())
-        .map_err(|e| e.to_string())
+        .map_err(AppError::from_db_err)
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -64,16 +75,16 @@ pub async fn list_all_scheduled_items(
     db: State<'_, Db>,
     from_time: Option<i64>,
     to_time: Option<i64>,
-) -> Result<Vec<QueueItemDto>, String> {
+) -> AppResult<Vec<QueueItemDto>> {
     db.list_all_scheduled_items(from_time, to_time)
         .map(|is| is.into_iter().map(item_to_dto).collect())
-        .map_err(|e| e.to_string())
+        .map_err(AppError::from_db_err)
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub async fn reschedule_item(db: State<'_, Db>, item_id: i64, new_time: i64) -> Result<(), String> {
+pub async fn reschedule_item(db: State<'_, Db>, item_id: i64, new_time: i64) -> AppResult<()> {
     db.reschedule_item(item_id, new_time)
-        .map_err(|e| e.to_string())
+        .map_err(AppError::from_db_err)
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -81,24 +92,38 @@ pub async fn capture_fingerprints(
     db: State<'_, Db>,
     item_id: i64,
     repository_path: String,
-) -> Result<(), String> {
+) -> AppResult<()> {
     let db = db.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
         use gitoutbox_core::executor;
 
         let context = db
             .get_queue_item_context(item_id)
-            .map_err(|e| e.to_string())?;
-        let persisted = std::fs::canonicalize(&context.repository.path)
-            .map_err(|e| format!("Persisted repository is unavailable: {e}"))?;
-        let supplied = std::fs::canonicalize(&repository_path)
-            .map_err(|e| format!("Supplied repository is unavailable: {e}"))?;
+            .map_err(AppError::from_db_err)?;
+        let persisted = std::fs::canonicalize(&context.repository.path).map_err(|e| {
+            AppError::validation(
+                "REPO_UNAVAILABLE",
+                format!("Persisted repository is unavailable: {e}"),
+                "Verify the repository folder still exists.",
+            )
+        })?;
+        let supplied = std::fs::canonicalize(&repository_path).map_err(|e| {
+            AppError::validation(
+                "REPO_UNAVAILABLE",
+                format!("Supplied repository is unavailable: {e}"),
+                "Verify the repository folder still exists.",
+            )
+        })?;
         if persisted != supplied {
-            return Err("Repository identity mismatch".to_string());
+            return Err(AppError::validation(
+                "REPO_MISMATCH",
+                "Repository identity mismatch",
+                "Use the registered repository path.",
+            ));
         }
         let file_details = db
             .get_item_file_details(item_id)
-            .map_err(|e| e.to_string())?;
+            .map_err(AppError::from_db_err)?;
         let fp_details: Vec<gitoutbox_core::git::FileForFingerprint> = file_details
             .iter()
             .map(|f| gitoutbox_core::git::FileForFingerprint {
@@ -108,8 +133,13 @@ pub async fn capture_fingerprints(
             })
             .collect();
         let expected_paths = executor::expected_index_paths(&fp_details);
-        executor::validate_all_paths(&supplied, &expected_paths)
-            .map_err(|e| format!("Path validation failed: {e}"))?;
+        executor::validate_all_paths(&supplied, &expected_paths).map_err(|e| {
+            AppError::validation(
+                "PATH_VALIDATION_FAILED",
+                format!("Path validation failed: {e}"),
+                "Inspect draft paths before capturing fingerprints.",
+            )
+        })?;
         let paths: Vec<String> = file_details.iter().map(|f| f.path.clone()).collect();
         let change_types: Vec<String> =
             file_details.iter().map(|f| f.change_type.clone()).collect();
@@ -123,10 +153,16 @@ pub async fn capture_fingerprints(
             .map(|f| f.as_ref().map(|fp| fp.to_stored()))
             .collect();
         db.capture_fingerprints_str(item_id, &stored)
-            .map_err(|e| e.to_string())
+            .map_err(AppError::from_db_err)
     })
     .await
-    .map_err(|e| format!("Task join error: {e}"))?
+    .map_err(|e| {
+        AppError::validation(
+            "TASK_JOIN_ERROR",
+            format!("Task join error: {e}"),
+            "Retry capturing fingerprints.",
+        )
+    })?
 }
 
 #[derive(serde::Deserialize)]
@@ -161,7 +197,7 @@ pub struct ScheduleAssignmentDto {
 #[tauri::command(rename_all = "snake_case")]
 pub async fn compute_schedule(
     input: GenerateScheduleInput,
-) -> Result<Vec<ScheduleAssignmentDto>, String> {
+) -> AppResult<Vec<ScheduleAssignmentDto>> {
     use gitoutbox_core::scheduler::{
         generate_schedule, DayConfig, Distribution, ScheduleInput, ScheduleMode,
     };
@@ -171,12 +207,24 @@ pub async fn compute_schedule(
         "window" => ScheduleMode::Window,
         "interval" => ScheduleMode::Interval,
         "multiday" => ScheduleMode::MultiDay,
-        _ => return Err(format!("Invalid mode: {}", input.mode)),
+        _ => {
+            return Err(AppError::validation(
+                "INVALID_SCHEDULE_MODE",
+                format!("Invalid mode: {}", input.mode),
+                "Select exact, window, interval, or multiday.",
+            ))
+        }
     };
     let distribution = match input.distribution.as_str() {
         "even" => Distribution::Even,
         "variable" => Distribution::Variable,
-        _ => return Err(format!("Invalid distribution: {}", input.distribution)),
+        _ => {
+            return Err(AppError::validation(
+                "INVALID_DISTRIBUTION",
+                format!("Invalid distribution: {}", input.distribution),
+                "Select even or variable distribution.",
+            ))
+        }
     };
     let days = input
         .days
@@ -203,7 +251,13 @@ pub async fn compute_schedule(
         seed: input.seed,
     };
 
-    let output = generate_schedule(&schedule_input).map_err(|e| e.to_string())?;
+    let output = generate_schedule(&schedule_input).map_err(|e| {
+        AppError::validation(
+            "INVALID_SCHEDULE",
+            e.to_string(),
+            "Adjust your scheduling window or item counts and try again.",
+        )
+    })?;
     Ok(output
         .assignments
         .into_iter()
@@ -215,7 +269,7 @@ pub async fn compute_schedule(
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub async fn count_scheduled_items(db: State<'_, Db>, repository_id: i64) -> Result<i64, String> {
+pub async fn count_scheduled_items(db: State<'_, Db>, repository_id: i64) -> AppResult<i64> {
     db.count_scheduled_items(repository_id)
-        .map_err(|e| e.to_string())
+        .map_err(AppError::from_db_err)
 }

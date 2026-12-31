@@ -192,8 +192,8 @@ body {
 
 @keyframes inspectorEnter {
   from {
-    opacity: 0;
-    transform: translateX(10px);
+    opacity: 0.92;
+    transform: translateX(8px);
   }
   to {
     opacity: 1;

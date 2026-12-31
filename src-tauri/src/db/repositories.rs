@@ -122,7 +122,163 @@ impl Db {
 
     pub fn remove_repository(&self, id: i64) -> rusqlite::Result<()> {
         let conn = self.conn()?;
+        let impact = compute_removal_impact_in_conn(&conn, id)?;
+        if !impact.can_remove {
+            return Err(rusqlite::Error::SqliteFailure(
+                rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CONSTRAINT),
+                Some(impact.block_reason.unwrap_or_else(|| {
+                    "Repository has active or uncertain execution state.".to_string()
+                })),
+            ));
+        }
         conn.execute("DELETE FROM repositories WHERE id = ?1", [id])?;
         Ok(())
     }
+
+    pub fn get_repository_removal_impact(
+        &self,
+        id: i64,
+    ) -> rusqlite::Result<RepositoryRemovalImpact> {
+        let conn = self.conn()?;
+        compute_removal_impact_in_conn(&conn, id)
+    }
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct RepositoryRemovalImpact {
+    pub repository_id: i64,
+    pub repository_name: String,
+    pub draft_count: i64,
+    pub scheduled_count: i64,
+    pub active_jobs_count: i64,
+    pub uncertain_count: i64,
+    pub running_count: i64,
+    pub recurring_rules_count: i64,
+    pub snapshots_count: i64,
+    pub referenced_snapshot_bytes: u64,
+    pub reclaimable_snapshot_bytes: u64,
+    pub can_remove: bool,
+    pub block_reason: Option<String>,
+}
+
+fn compute_removal_impact_in_conn(
+    conn: &rusqlite::Connection,
+    id: i64,
+) -> rusqlite::Result<RepositoryRemovalImpact> {
+    let repository_name: String =
+        conn.query_row("SELECT name FROM repositories WHERE id = ?1", [id], |r| {
+            r.get(0)
+        })?;
+    let draft_count: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM queue_items qi JOIN queues q ON q.id = qi.queue_id
+         WHERE q.repository_id = ?1 AND qi.status = 'Draft'",
+        [id],
+        |r| r.get(0),
+    )?;
+    let scheduled_count: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM queue_items qi JOIN queues q ON q.id = qi.queue_id
+         WHERE q.repository_id = ?1 AND qi.status IN ('Scheduled', 'Paused', 'PushPending')",
+        [id],
+        |r| r.get(0),
+    )?;
+    let running_items: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM queue_items qi JOIN queues q ON q.id = qi.queue_id
+         WHERE q.repository_id = ?1 AND qi.status = 'Running'",
+        [id],
+        |r| r.get(0),
+    )?;
+    let active_jobs_count: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM delivery_jobs
+         WHERE repository_id = ?1 AND status IN ('pending', 'waiting_dependency', 'running', 'paused', 'uncertain')",
+        [id],
+        |r| r.get(0),
+    )?;
+    let running_jobs: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM delivery_jobs WHERE repository_id = ?1 AND status = 'running'",
+        [id],
+        |r| r.get(0),
+    )?;
+    let uncertain_jobs: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM delivery_jobs WHERE repository_id = ?1 AND status = 'uncertain'",
+        [id],
+        |r| r.get(0),
+    )?;
+    let uncertain_attempts: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM execution_attempts
+         WHERE repository_id = ?1 AND phase IN ('committing', 'pushing', 'uncertain')",
+        [id],
+        |r| r.get(0),
+    )?;
+    let recurring_rules_count: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM recurring_rules WHERE repository_id = ?1",
+        [id],
+        |r| r.get(0),
+    )?;
+    let snapshots_count: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM draft_snapshots WHERE repository_id = ?1",
+        [id],
+        |r| r.get(0),
+    )?;
+    let referenced_snapshot_bytes: i64 = conn.query_row(
+        "SELECT COALESCE(SUM(sb.byte_size), 0)
+         FROM snapshot_blobs sb
+         WHERE EXISTS (
+             SELECT 1 FROM draft_snapshot_files dsf
+             JOIN draft_snapshots ds ON ds.id = dsf.snapshot_id
+             WHERE ds.repository_id = ?1 AND dsf.sha256 = sb.sha256
+         )",
+        [id],
+        |r| r.get(0),
+    )?;
+    // Shared-aware reclaimable bytes: blobs used ONLY by this repository.
+    let reclaimable_snapshot_bytes: i64 = conn.query_row(
+        "SELECT COALESCE(SUM(sb.byte_size), 0)
+         FROM snapshot_blobs sb
+         WHERE EXISTS (
+             SELECT 1 FROM draft_snapshot_files dsf
+             JOIN draft_snapshots ds ON ds.id = dsf.snapshot_id
+             WHERE ds.repository_id = ?1 AND dsf.sha256 = sb.sha256
+         )
+         AND NOT EXISTS (
+             SELECT 1 FROM draft_snapshot_files dsf
+             JOIN draft_snapshots ds ON ds.id = dsf.snapshot_id
+             WHERE ds.repository_id != ?1 AND dsf.sha256 = sb.sha256
+         )",
+        [id],
+        |r| r.get(0),
+    )?;
+
+    let running_count = running_items + running_jobs;
+    let uncertain_count = uncertain_jobs + uncertain_attempts;
+    let (can_remove, block_reason) = if running_count > 0 {
+        (
+            false,
+            Some("Cannot remove repository while Git operations are actively running.".to_string()),
+        )
+    } else if uncertain_count > 0 {
+        (
+            false,
+            Some(format!(
+                "Cannot remove repository while {uncertain_count} uncertain execution/push outcome(s) require recovery verification."
+            )),
+        )
+    } else {
+        (true, None)
+    };
+
+    Ok(RepositoryRemovalImpact {
+        repository_id: id,
+        repository_name,
+        draft_count,
+        scheduled_count,
+        active_jobs_count,
+        uncertain_count,
+        running_count,
+        recurring_rules_count,
+        snapshots_count,
+        referenced_snapshot_bytes: referenced_snapshot_bytes.max(0) as u64,
+        reclaimable_snapshot_bytes: reclaimable_snapshot_bytes.max(0) as u64,
+        can_remove,
+        block_reason,
+    })
 }

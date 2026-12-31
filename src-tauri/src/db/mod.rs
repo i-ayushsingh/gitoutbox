@@ -22,9 +22,10 @@ use crate::now_secs;
 use rusqlite::Connection;
 
 pub use attempts::{ExecutionAttempt, NewExecutionAttempt};
-pub use jobs::DeliveryJob;
+pub use jobs::{BulkRescheduleResult, BulkRescheduleSkipped, DeliveryJob};
 pub use migrations::{migrate_test, migrate_up_to, CURRENT_SCHEMA_VERSION};
 pub use models::*;
+pub use repositories::RepositoryRemovalImpact;
 pub use schedules::{RecurringOccurrenceRecord, RecurringRule};
 pub use snapshots::NewSnapshotFile;
 

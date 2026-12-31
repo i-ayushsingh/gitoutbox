@@ -1,6 +1,7 @@
 //! Execution, retry, attempt history, and recovery IPC commands.
 
 use crate::db::{Db, ExecutionAttempt};
+use crate::error::{AppError, AppResult};
 use crate::snapshot_store::SnapshotStore;
 use tauri::{Manager, State};
 
@@ -18,7 +19,7 @@ pub async fn execute_item(
     locks: State<'_, crate::ExecutionLocks>,
     item_id: i64,
     repository_path: String,
-) -> Result<String, String> {
+) -> AppResult<String> {
     let db = db.inner().clone();
     let locks = locks.inner().clone();
     let store = snapshot_store(&app);
@@ -30,9 +31,16 @@ pub async fn execute_item(
             item_id,
             &repository_path,
         )
+        .map_err(|e| AppError::from_ipc_str("EXECUTION_FAILED", e))
     })
     .await
-    .map_err(|e| format!("Task join error: {e}"))?
+    .map_err(|e| {
+        AppError::validation(
+            "TASK_JOIN_ERROR",
+            format!("Task join error: {e}"),
+            "Inspect repository state before retrying.",
+        )
+    })?
 }
 
 /// Execute a push-at-end batch through the shared Phase 4/5E orchestration.
@@ -43,7 +51,7 @@ pub async fn execute_batch(
     locks: State<'_, crate::ExecutionLocks>,
     item_ids: Vec<i64>,
     repository_path: String,
-) -> Result<Vec<(i64, String)>, String> {
+) -> AppResult<Vec<(i64, String)>> {
     let db = db.inner().clone();
     let locks = locks.inner().clone();
     let store = snapshot_store(&app);
@@ -55,9 +63,16 @@ pub async fn execute_batch(
             &item_ids,
             &repository_path,
         )
+        .map_err(|e| AppError::from_ipc_str("BATCH_EXECUTION_FAILED", e))
     })
     .await
-    .map_err(|e| format!("Task join error: {e}"))?
+    .map_err(|e| {
+        AppError::validation(
+            "TASK_JOIN_ERROR",
+            format!("Task join error: {e}"),
+            "Inspect repository state before retrying.",
+        )
+    })?
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -67,7 +82,7 @@ pub async fn retry_paused_items(
     locks: State<'_, crate::ExecutionLocks>,
     item_ids: Vec<i64>,
     repository_path: String,
-) -> Result<(), String> {
+) -> AppResult<()> {
     let db = db.inner().clone();
     let locks = locks.inner().clone();
     let store = snapshot_store(&app);
@@ -87,11 +102,20 @@ pub async fn retry_paused_items(
         if errors.is_empty() {
             Ok(())
         } else {
-            Err(errors.join("; "))
+            Err(AppError::from_ipc_str(
+                "RETRY_PARTIAL_FAILED",
+                errors.join("; "),
+            ))
         }
     })
     .await
-    .map_err(|e| format!("Task join error: {e}"))?
+    .map_err(|e| {
+        AppError::validation(
+            "TASK_JOIN_ERROR",
+            format!("Task join error: {e}"),
+            "Inspect repository state before retrying.",
+        )
+    })?
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -100,9 +124,9 @@ pub async fn get_execution_attempts(
     queue_item_id: Option<i64>,
     repository_id: Option<i64>,
     limit: Option<i64>,
-) -> Result<Vec<ExecutionAttempt>, String> {
+) -> AppResult<Vec<ExecutionAttempt>> {
     db.list_execution_attempts(queue_item_id, repository_id, limit.unwrap_or(50))
-        .map_err(|e| e.to_string())
+        .map_err(AppError::from_db_err)
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -111,11 +135,12 @@ pub async fn resolve_uncertain_attempt(
     attempt_id: i64,
     resolution: String,
     commit_hash: Option<String>,
-) -> Result<(), String> {
+) -> AppResult<()> {
     crate::execution::resolve_uncertain_attempt(
         &db,
         attempt_id,
         &resolution,
         commit_hash.as_deref(),
     )
+    .map_err(|e| AppError::from_ipc_str("RECOVERY_REJECTED", e))
 }
