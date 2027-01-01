@@ -97,7 +97,7 @@ jobs:
             -SkipFrontendBuild
 
       - name: Upload workflow artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: gitoutbox-${{ steps.meta.outputs.version }}-windows-x64
           path: |
