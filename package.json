@@ -1,7 +1,7 @@
 {
   "name": "gitoutbox",
   "private": true,
-  "version": "0.2.2",
+  "version": "0.3.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -17,7 +17,8 @@
     "test": "npm run test:legacy && npm run test:vitest",
     "check": "npm run typecheck && npm run lint && npm run format:check && npm test && npm run build",
     "qa:native:build": "powershell -ExecutionPolicy Bypass -File tools/qa-build.ps1",
-    "qa:native": "node tools/qa-native-e2e.mjs"
+    "qa:native": "node tools/qa-native-e2e.mjs",
+    "hygiene": "powershell -ExecutionPolicy Bypass -File tools/repo-hygiene-check.ps1"
   },
   "dependencies": {
     "@fontsource-variable/geist": "6.0.1",

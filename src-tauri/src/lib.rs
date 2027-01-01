@@ -633,7 +633,15 @@ pub fn run() {
     if std::env::args().nth(1).as_deref() == Some("--gitoutbox-build-info") {
         let json = sandbox::build_info_json();
         if let Some(out_path) = std::env::args().nth(2) {
-            if let Err(err) = std::fs::write(&out_path, format!("{json}\n")) {
+            let dest =
+                match sandbox::validate_build_info_output_path(std::path::Path::new(&out_path)) {
+                    Ok(p) => p,
+                    Err(err) => {
+                        eprintln!("[GitOutbox] Invalid build-info output path: {err}");
+                        std::process::exit(3);
+                    }
+                };
+            if let Err(err) = std::fs::write(&dest, format!("{json}\n")) {
                 eprintln!("[GitOutbox] Failed writing build info: {err}");
                 std::process::exit(3);
             }
@@ -643,9 +651,12 @@ pub fn run() {
         return;
     }
 
+    let context = tauri::generate_context!();
+    let app_id = context.config().identifier.clone();
+
     // Phase 7B / 8D: validate compile-gated test sandbox BEFORE initializing plugins,
     // WebView2 user-data storage, or single-instance coordination. Fails closed!
-    let prod_hint = sandbox::production_app_data_dir_hint();
+    let prod_hint = sandbox::app_data_dir_hint(&app_id);
     let pre_sandbox = match sandbox::active_sandbox_dir(prod_hint.as_deref()) {
         Ok(dir) => dir,
         Err(err) => {
@@ -996,6 +1007,7 @@ pub fn run() {
             commands::set_scheduler_paused,
             commands::open_app_data_dir,
             commands::open_external_url,
+            commands::check_for_updates,
             commands::get_app_preferences,
             commands::set_app_preferences,
             commands::create_draft_snapshot,
@@ -1041,7 +1053,7 @@ pub fn run() {
             commands::confirm_graceful_shutdown,
         ])
 
-        .run(tauri::generate_context!())
+        .run(context)
         .expect("error while running GitOutbox");
 }
 

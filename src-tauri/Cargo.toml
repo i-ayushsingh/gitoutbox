@@ -1,7 +1,7 @@
 [package]
 name = "gitoutbox"
-version = "0.2.2"
-description = "GitOutbox — prepare work now, ship it on your schedule."
+version = "0.3.0"
+description = "Prepare your commits now. Deliver them when you're ready."
 authors = ["GitOutbox"]
 edition = "2021"
 default-run = "gitoutbox"

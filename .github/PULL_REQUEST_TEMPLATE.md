@@ -1,21 +1,18 @@
-## Description
-A brief description of the changes introduced by this Pull Request.
+## Summary
+Briefly describe what changed and why.
 
 ## Type of Change
-- [ ] Bug fix (non-breaking change which fixes an issue)
-- [ ] New feature (non-breaking change which adds functionality)
-- [ ] Documentation update
-- [ ] Chore / code cleanup
+- [ ] Bug fix
+- [ ] Enhancement / feature
+- [ ] Documentation
+- [ ] Performance / accessibility
+- [ ] Build / packaging / CI
 
----
-
-## PR Checklist
-
-Please review and confirm that your PR satisfies the following criteria:
-
-- [ ] **Builds successfully**: Running `cargo check --all` and `npm run build` completes with exit code 0.
-- [ ] **Tests pass**: Running `cargo test --all` and `npm test` completes successfully.
-- [ ] **Documentation updated**: Any affected features, safety behaviors, or scheduling rules are documented in `README.md` or `docs/`.
-- [ ] **Screenshots/GIFs included**: If this PR introduces visual UI changes, screenshots or screen recordings are attached.
-- [ ] **Changelog updated**: Added a summary of your changes under the `## Unreleased` section of `CHANGELOG.md` (if applicable).
-- [ ] **Surgical changes**: The PR contains only changes related to the targeted issue or feature (no unrelated edits or formatting modifications).
+## Checklist
+- [ ] `npm run check` passes (typecheck, lint, format, tests, build)
+- [ ] `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets --no-deps -- -D warnings`, and `cargo test --workspace --no-fail-fast` pass
+- [ ] `tools/repo-hygiene-check.ps1` passes (no secrets, DBs, binaries, or personal paths)
+- [ ] Git safety invariants preserved (explicit-path staging, no auto-checkout/stash/reset/force-push, fail-closed errors, redacted logs)
+- [ ] Documentation updated where behavior changed
+- [ ] Screenshots attached for UI changes (using synthetic data only)
+- [ ] Changes stay focused on this task

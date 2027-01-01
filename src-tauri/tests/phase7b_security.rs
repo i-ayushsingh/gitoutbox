@@ -331,4 +331,27 @@ fn tauri_config_and_capabilities_enforce_least_privilege() {
     assert!(perms.contains(&"dialog:allow-open"));
     assert!(perms.contains(&"core:default"));
     assert!(perms.contains(&"notification:default"));
+
+    // Phase 9B production packaging assertions
+    assert_eq!(conf["identifier"], "app.gitoutbox.desktop");
+    assert_eq!(conf["bundle"]["publisher"], "GitOutbox");
+    assert_eq!(conf["bundle"]["targets"], serde_json::json!(["nsis"]));
+    assert_eq!(conf["bundle"]["windows"]["allowDowngrades"], false);
+    assert_eq!(
+        conf["bundle"]["windows"]["webviewInstallMode"]["type"],
+        "embedBootstrapper"
+    );
+    assert_eq!(
+        conf["bundle"]["windows"]["nsis"]["installMode"],
+        "currentUser"
+    );
+
+    let preview: serde_json::Value = serde_json::from_str(
+        &fs::read_to_string(manifest_dir.join("tauri.preview.conf.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(preview["identifier"], "app.gitoutbox.preview");
+    assert_eq!(preview["productName"], "GitOutbox Preview");
+    assert_eq!(preview["version"], conf["version"]);
+    assert_eq!(preview["bundle"]["publisher"], "GitOutbox");
 }

@@ -1,22 +1,43 @@
+# ==============================================================================
+# GitOutbox — .gitignore
+# ==============================================================================
+
 # Node / Frontend Build
 node_modules/
 dist/
 dist-ssr/
 *.local
 
-# Rust / Cargo Build
+# Rust / Cargo Build (production, preview, QA, benchmark, debug)
 /target/
 /src-tauri/target/
 /src-tauri/gen/
 **/*.rs.bk
 
-# Durable Database Files (Local SQLite State)
+# Generated Release Artifacts & Installers
+/builds/
+/release-artifacts/
+/release-staging/
+*.exe
+*.msi
+*.msix
+*.appx
+*.dmg
+*.AppImage
+*.zip
+*.tar.gz
+SHA256SUMS.txt
+
+# Local SQLite Databases, Sidecars, Backups & Snapshots
 *.db
 *.db-journal
 *.db-shm
 *.db-wal
 *.sqlite
 *.sqlite3
+backups/
+snapshots/
+diagnostics/
 
 # Logs
 logs/
@@ -26,8 +47,32 @@ yarn-debug.log*
 yarn-error.log*
 pnpm-debug.log*
 
-# Editor & OS configurations
+# Temporary QA Fixtures, Browser Profiles & Benchmarks
+.qa-tmp/
+qa-output/
+benchmark-results/
+playwright-report/
+test-results/
+webview/
+EBWebView/
+screenshots-*/
+tmp/
+
+# Secrets & Environment Files
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.pfx
+*.p12
+*.cer
+*.crt
+
+# Editor, IDE & OS State
 .DS_Store
+Thumbs.db
+Desktop.ini
 .idea/
 .vscode/
 *.suo
@@ -36,15 +81,13 @@ pnpm-debug.log*
 *.sln
 *.sw?
 
-# Agent & Internal Workspace configurations
-# Custom GitOutbox contributor skills under .agents/skills/gitoutbox-* are tracked.
-.opencode/
+# Private Internal Workspace & Local AI-Agent State
 Internal development workspace/
-.agents/*
-!.agents/skills/
-.agents/skills/*
-!.agents/skills/gitoutbox-*/
-.agents/skills/gitoutbox-desktop-ui/
-.agents/skills/gitoutbox-git-safety/
-.agents/skills/gitoutbox-tauri-desktop-testing/
+.opencode/
+.agents/
+.claude/
+.cursor/
+skills-lock.json
 
+# Marketing / Draft Media (keep curated assets/screenshots/ and assets/brand/ tracked)
+assets/linkedin/

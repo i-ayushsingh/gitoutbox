@@ -1,52 +1,36 @@
 # Running GitOutbox on Windows (SmartScreen Guide)
 
-GitOutbox is currently an unsigned open-source desktop application. When launching the installer or application for the first time, Windows Defender SmartScreen may display a warning dialog:
+GitOutbox is currently distributed as an **unsigned** open-source desktop application. On first launch, Microsoft Defender SmartScreen may display an unrecognized-app notice:
 
-```text
-┌──────────────────────────────────────────────────────────┐
-│ Windows protected your PC                                │
-│                                                          │
-│ Microsoft Defender SmartScreen prevented an unrecognized  │
-│ app from starting. Running this app might put your PC    │
-│ at risk.                                                 │
-│                                                          │
-│ [ More info ]                                            │
-└──────────────────────────────────────────────────────────┘
+- **App:** `GitOutbox.exe` or `GitOutbox_0.3.0_x64-setup.exe`
+- **Publisher:** `Unknown publisher`
+
+## Before You Run It: Verify the Checksum
+
+Always download GitOutbox from the official [GitHub Releases](https://github.com/i-ayushsingh/gitoutbox/releases) page and compare its SHA-256 hash against the published `SHA256SUMS.txt`:
+
+```powershell
+Get-FileHash -Algorithm SHA256 .\GitOutbox_0.3.0_x64-setup.exe
 ```
 
----
+If the hash does not match, **do not run the file**.
 
-## How to Bypass the Warning (First Launch Only)
+## Continuing Past the SmartScreen Prompt
 
-### Step 1: Click "More info"
+Do **not** disable Windows Defender or SmartScreen system-wide.
 
-Click the **"More info"** text link on the SmartScreen dialog. This reveals additional options and details about the app executable (`GitOutbox.exe` or `GitOutbox-setup.exe`).
+If you downloaded the file from the official GitHub release and verified its checksum:
+1. Click **More info** in the SmartScreen dialog.
+2. Confirm the filename matches the installer or executable you downloaded.
+3. Click **Run anyway**.
 
-```text
-┌──────────────────────────────────────────────────────────┐
-│ Windows protected your PC                                │
-│                                                          │
-│ App:     GitOutbox.exe                                   │
-│ Publisher: Unknown publisher                             │
-│                                                          │
-│ [ Run anyway ]                      [ Don't run ]        │
-└──────────────────────────────────────────────────────────┘
-```
+## Why Does This Warning Appear?
 
----
+Unsigned binaries always trigger SmartScreen until they are signed with a publicly trusted code-signing certificate and build download reputation over time. *(Note: Microsoft applies reputation building to both OV and EV certificates; EV certificates no longer bypass SmartScreen instantly.)*
 
-### Step 2: Click "Run anyway"
+Because GitOutbox is an independent, free MIT-licensed open-source project without revenue or telemetry, code signing is planned for a future release once a free open-source signing program (such as SignPath Foundation) is integrated.
 
-Click the **"Run anyway"** button that appears in the bottom right corner of the window.
-
-GitOutbox will launch normally. Windows will remember your choice, so you will not see this prompt again on subsequent launches.
-
----
-
-## Why does this happen?
-
-Windows SmartScreen requires binaries to be signed with an EV (Extended Validation) Code Signing Certificate to avoid warnings for new applications. Because GitOutbox is a local-first, privacy-focused open-source project built for developers, we do not require network connectivity or telemetry and do not bundle proprietary certificate trackers.
-
-You can verify the source code, security architecture, and build process directly on GitHub:
-- [Source Code & Architecture](../AGENTS.md)
+You can inspect the full source code, build workflow, and safety contract on GitHub:
 - [Git Safety Contract](git-safety.md)
+- [Development Guide](development.md)
+- [Security Policy](../.github/SECURITY.md)

@@ -90,7 +90,7 @@ describe("Phase 7B defensive security & sandbox UI", () => {
   it("renders Test sandbox badge in Diagnostics when sandbox_mode is true", async () => {
     mockGetDiagnosticsSummary.mockResolvedValue({
       generated_at: 1_800_000_000,
-      app_version: "0.2.2",
+      app_version: "0.3.0",
       os: "windows",
       arch: "x86_64",
       schema_version: 9,
@@ -124,7 +124,7 @@ describe("Phase 7B defensive security & sandbox UI", () => {
   it("hides Test sandbox badge when sandbox_mode is false", async () => {
     mockGetDiagnosticsSummary.mockResolvedValue({
       generated_at: 1_800_000_000,
-      app_version: "0.2.2",
+      app_version: "0.3.0",
       os: "windows",
       arch: "x86_64",
       schema_version: 9,

@@ -1,199 +1,151 @@
 <p align="center">
-  <img src="assets/gitoutbox-horizontal-transparent.png" alt="GitOutbox Logo" width="480">
+  <img src="assets/gitoutbox-horizontal-transparent.png" alt="GitOutbox" width="380">
 </p>
 
-# GitOutbox
+<h3 align="center">Prepare your commits now. Deliver them when you're ready.</h3>
 
-> **Prepare work now. Ship it on your schedule.**
+<p align="center">
+  <a href="https://github.com/i-ayushsingh/gitoutbox/releases"><img src="https://img.shields.io/badge/target%20release-0.3.0-2563eb" alt="Target release 0.3.0"></a>
+  <img src="https://img.shields.io/badge/platform-Windows%20x64-0078d4" alt="Windows x64">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-16a34a" alt="MIT License"></a>
+  <img src="https://img.shields.io/badge/local--first-no%20telemetry-475569" alt="Local-first, no telemetry">
+</p>
 
-[![OS - Windows](https://img.shields.io/badge/OS-Windows-0078D4?logo=windows&logoColor=white)](https://github.com/i-ayushsingh/gitoutbox)
-[![Language - Rust](https://img.shields.io/badge/Language-Rust-e43716?logo=rust&logoColor=white)](https://github.com/i-ayushsingh/gitoutbox)
-[![Framework - Tauri 2](https://img.shields.io/badge/Framework-Tauri%202-FFC131?logo=tauri&logoColor=black)](https://github.com/i-ayushsingh/gitoutbox)
-[![Frontend - React](https://img.shields.io/badge/Frontend-React-61DAFB?logo=react&logoColor=black)](https://github.com/i-ayushsingh/gitoutbox)
-[![Typed - TypeScript](https://img.shields.io/badge/Typed-TypeScript-3178C6?logo=typescript&logoColor=white)](https://github.com/i-ayushsingh/gitoutbox)
-[![License - MIT](https://img.shields.io/badge/License-MIT-blue)](LICENSE)
-[![Version - v0.2.2](https://img.shields.io/badge/Version-v0.2.2-green)](CHANGELOG.md)
-[![Open Source - Yes](https://img.shields.io/badge/Open%20Source-Yes-brightgreen)](https://github.com/i-ayushsingh/gitoutbox)
+<p align="center">
+  <a href="https://github.com/i-ayushsingh/gitoutbox/releases"><strong>Releases</strong></a> ·
+  <a href="docs/README.md"><strong>Documentation</strong></a> ·
+  <a href="https://github.com/i-ayushsingh/gitoutbox/issues/new/choose"><strong>Report a Bug</strong></a> ·
+  <a href=".github/CONTRIBUTING.md"><strong>Contribute</strong></a>
+</p>
 
-GitOutbox is a local-first, Windows-first desktop Git scheduling utility. It allows developers to organize changed files into draft commits, compose messages (manually or via variables-based templates), and schedule them to be automatically committed and pushed in the background.
-
----
-
-## 1. What is GitOutbox?
-
-GitOutbox acts as an outgoing staging queue (an "outbox") for your Git commits. 
-
-Instead of committing your changes immediately, you group files into drafts, assign schedules, and let a lightweight tray-bound background worker manage staging and delivery automatically.
+<p align="center">
+  <img src="assets/screenshots/outbox.png" alt="GitOutbox Outbox showing scheduled commit and push deliveries" width="900">
+</p>
 
 ---
 
-## 2. Why GitOutbox?
+## What is GitOutbox?
 
-* **Steady Commit Flows**: Maintain a manageable, spaced-out delivery history rather than pushing huge, single-burst updates.
-* **Workspace Independence**: Commit changes in the background without manually context-switching, checking out branches, or stashing active code.
-* **Automated Safety**: Protect your repository from incorrect staging, accidental branch crossovers, or dirty merges.
+GitOutbox is a local-first Windows desktop app that acts as an outbox for your Git commits. You keep writing code in your usual editor and terminal; when you're ready to organize work, GitOutbox lets you inspect changes, group files into draft commits, and schedule when each commit and push should run.
 
----
-
-## 3. Features
-
-* **Draft Commits Queue**: Group specific changed files, select their target branch, and write or select message templates.
-* **System Tray Worker**: Hides to the system tray on window close, executing due items in the background.
-* **Four Spacing Distributions**: Distribute commits exactly on time, at fixed intervals, within daily active windows, or allocated across multiple days.
-* **Seed-based Spacing**: Generate deterministic, non-uniform delivery schedules across a window using a seeded PRNG so users can stagger commits and review load with visible execution times.
-* **Commit Templates**: Seeded templates that automatically resolve file and repository variables (`{stem}`, `{directory}`, etc.) independently per-file.
-* **Durable SQLite Database**: Persists all states, schedules, templates, and history logs in a local SQLite database (no in-memory loss).
-* **Missed-Schedule Recovery**: Handle execution for items missed while your PC was shut down or asleep (Run immediately, Skip, Ask, or Redistribute).
-* **Full Local Activity Audit**: Audit staged status, validation outcomes, commit hashes, and push events inside a local activity log.
+It is built for developers who want cleaner, smaller commits and intentional delivery timing without juggling stashes, temporary branches, or manual reminders.
 
 ---
 
-## 4. How GitOutbox Works
+## How It Works
 
-```mermaid
-flowchart TD
-    A[Select Changed Files] --> B[Create Draft Commit]
-    B --> C[Configure Schedule in Composer]
-    C --> D[Queue Item Persisted in SQLite]
-    D --> E[Background Thread Ticks]
-    E -->|Check Time & Lock| F[Run Preflight Checks]
-    F -->|Pass| G[Stage Explicit Paths]
-    G -->|Verify Index| H[Commit & Push]
-    H -->|Succeed| I[Mark Completed]
-    F -->|Fail| J[Pause Queue & Notify]
-    G -->|Fail| J
-```
+**Review → Compose → Deliver**
 
-* **Create**: Select unstaged files in a repository, choose target execution mode, and write your commit message.
-* **Composer**: Choose your scheduling mode (Exact, Interval, Window, or Multi-day) and distribution (Even or Variable).
-* **Worker**: A background Rust thread checks the database every 5 seconds, locking target repositories to prevent concurrent file conflicts.
-* **Verify**: Runs safety tests, stages files, double-checks the index, and delivers the commit on schedule.
+Suppose you just finished three unrelated changes in a project: a pagination bug fix, an API response cleanup, and a README update. Instead of committing everything at once or leaving it sitting unstaged:
+
+1. **Review** the modified, added, deleted, and renamed files side by side with a built-in diff viewer.
+2. **Compose** three separate draft commits—each with its own explicit file list, message (or reusable template), and optional immutable snapshot so later edits cannot silently change what you approved.
+3. **Deliver** them on your terms: commit now, schedule commits across a window or multiple days, push immediately, or schedule the push separately.
 
 ---
 
-## 5. Git Safety
+## Key Capabilities
 
-GitOutbox operates under a strict, non-destructive safety contract:
-* **No Wildcard Staging**: Stages files strictly by their explicit relative paths. It never runs broad directory adds like `git add .`.
-* **Double-Verification Gate**: Inspects the Git index after staging. If the index contains any files not explicitly assigned to the draft, the transaction rolls back.
-* **Fingerprint Safeguard**: Records Git object hashes of files at scheduling time (`git hash-object -- <path>`, SHA-1 in standard repositories or SHA-256 in SHA-256 repos). If the files are edited in your workspace before execution, the item pauses to prevent committing stale or broken code.
-* **Pre-staged Protection**: If you already have changes staged in the repository, GitOutbox blocks execution to avoid absorbing your active work.
-* **No Workspace Mutations**: Will never auto-checkout, stash, reset, or force-push.
-* **Conflict Isolation**: Blocks execution if a merge, rebase, cherry-pick, revert, or bisect is in progress on the repository.
-* **Fail Closed**: Any preflight check or staging verification failure transitions the item to `Paused` (marked `Needs Review`) and triggers a notification.
-
----
-
-## 6. Screenshots
-
-* **Main Window — Empty State**
-  ![GitOutbox Empty State](assets/screenshots/empty-state.png)
-* **Workflow Overview — Prepare & Ship on Your Schedule**
-  ![GitOutbox Workflow Overview v2](assets/linkedin/gitoutbox-linkedin-landscape-1200x627-v2.png)
-* **Settings — Scheduler UX & Diagnostics**
-  ![GitOutbox Scheduler Settings](assets/screenshots/scheduler-settings.png)
-* **Workflow Overview — From Bursty Work to Intentional Delivery**
-  ![GitOutbox Workflow Overview v3](assets/linkedin/gitoutbox-linkedin-landscape-1200x627-v3.png)
-* **Schedule Composer — Multi-Day Draft Scheduling**
-  ![GitOutbox Schedule Composer](assets/screenshots/schedule-draft-modal.png)
+- **Visual change review:** Browse working-tree changes and read-only diffs across multiple registered local repositories.
+- **Draft commits & batch builder:** Group explicit file paths into drafts, detect overlaps, and split large changes into organized commits.
+- **Immutable snapshots:** Capture approved file contents at scheduling time so continuing to work on the same file does not silently alter a queued commit.
+- **Commit templates:** Create reusable message templates with file and repository variables (`{filename}`, `{directory}`, `{branch}`, and more).
+- **Flexible scheduling:** Run immediately, pick an exact time, space commits at fixed intervals, distribute them inside daily windows or across multiple days, or create recurring schedules.
+- **Independent commit & push control:** Commit only, commit and push together, push a batch at the end, or schedule pushes for existing local commits.
+- **Outbox & delivery tracking:** Pause, resume, reschedule, retry, or cancel queued work across all repositories from one view.
+- **Recovery & execution history:** Local SQLite state survives restarts, reconciles interrupted runs against actual Git `HEAD`, and keeps a redacted activity timeline and rotating local logs.
+- **Local-first by design:** Uses your existing Git CLI and credentials—no account, no cloud sync, and no telemetry.
 
 ---
 
-## 7. Installation
+## Quick Start
 
-To install GitOutbox on Windows:
-1. Download the latest installer (`.msi` or `.exe` setup) from the [Releases](https://github.com/i-ayushsingh/gitoutbox/releases) page.
-2. Run the setup wizard to install GitOutbox to your system.
-3. Launch the application from your desktop or Start Menu.
+1. **Prerequisite:** Make sure [Git for Windows](https://git-scm.com/download/win) is installed and available on your `PATH`.
+2. **Download:** Grab the latest published Windows x64 installer (`GitOutbox_<version>_x64-setup.exe`, per-user, no admin required) from the [GitHub Releases](https://github.com/i-ayushsingh/gitoutbox/releases) page *(note: `0.3.0` is prepared in this repository and will appear on Releases once published)*.
+   - A standalone ZIP (`GitOutbox_<version>_x64-standalone.zip`) is planned alongside `0.3.0` if you prefer not to run an installer. Note that standalone does **not** mean portable storage—data is still saved in `%APPDATA%\app.gitoutbox.desktop\`.
+   - When `SHA256SUMS.txt` is published on a release, verify your download hash before running it.
+3. **First launch:** Because builds are currently unsigned, Windows SmartScreen may show a warning. See the [Windows SmartScreen Guide](docs/SMARTSCREEN_GUIDE.md) before proceeding.
+4. **Setup:** Follow the short setup guide to pick a theme, verify your Git installation, and add your first local repository.
 
-> **Note on Windows SmartScreen**: As an unsigned open-source application, Windows SmartScreen may show a *"Windows protected your PC"* message on first launch. Click **"More info"** and then **"Run anyway"**. See the [Windows SmartScreen Guide](docs/SMARTSCREEN_GUIDE.md) for step-by-step instructions.
+Detailed installation, uninstallation, and source-build guides live in [Getting Started](docs/getting-started.md) and [Development Guide](docs/development.md).
 
+<details>
+<summary><strong>More Screenshots</strong></summary>
 
----
+<p><strong>Changes &amp; Diff Viewer</strong></p>
+<img src="assets/screenshots/changes-diff.png" alt="Repository changes list and read-only diff viewer in GitOutbox" width="900">
 
-## 8. Building from Source
+<p><strong>Drafts &amp; Queue</strong></p>
+<img src="assets/screenshots/composer.png" alt="Drafts and scheduled queue items in GitOutbox" width="900">
 
-To compile and package GitOutbox locally:
+<p><strong>Schedule Preview</strong></p>
+<img src="assets/screenshots/schedule-preview.png" alt="Previewing scheduled commit delivery times in GitOutbox" width="900">
 
-### Prerequisites
-* **Node.js** (v20+ or v24+)
-* **Rust & Cargo** (v1.75+ or v1.96+)
-* **C++ Build Tools** (MSVC compiler workload)
-* **WiX Toolset** (Required for MSI installer generation)
+<p><strong>Light Theme</strong></p>
+<img src="assets/screenshots/light-theme.png" alt="GitOutbox running in light theme" width="900">
 
-### Build Steps
-1. Install Node dependencies:
-   ```bash
-   npm install
-   ```
-2. Start the Tauri development hot-reload loop:
-   ```bash
-   npm run dev
-   ```
-3. Compile production packages:
-   ```bash
-   npx tauri build
-   ```
-   *Generated installers (.msi and .exe setup) will be outputted to `src-tauri/target/release/bundle/`.*
+</details>
 
 ---
 
-## 9. Running Tests
+## Project Status
 
-* **Rust tests** (includes core logic and temporary integration mock repositories):
-  ```bash
-  cargo test --all
-  ```
-* **Frontend tests** (includes React mounting lifecycle, template expansion, and selection checks):
-  ```bash
-  npm test
-  ```
+GitOutbox is a functional, early-stage open-source project. The core workflow—reviewing changes, building drafts, capturing immutable snapshots, scheduling commits and pushes, and recovering safely after restarts—works end to end today, though bugs and rough edges may still exist.
+
+There is still plenty of room to improve performance, usability, accessibility, and compatibility across different Windows setups and Git configurations. We recommend starting with disposable or non-critical repositories while getting comfortable with how scheduling and recovery behave on your machine. If something feels confusing, slow, or broken, we genuinely want to know—real-world feedback directly shapes what gets fixed next.
 
 ---
 
-## 10. Architecture
+## Known Limitations
 
-GitOutbox is separated into three components:
-* **Frontend (React)**: An interactive presentation layer built with TypeScript and Tailwind CSS v4. Communicates with Rust using Tauri IPC invoke commands.
-* **Backend Crate (`gitoutbox-core`)**: A pure-Rust library with no native system dependencies. Implements status parsing, template expansion, and scheduling mathematics.
-* **App Wrapper (`src-tauri`)**: Handles OS window states, system tray menus, desktop notifications, SQLite migrations, and background loops.
+- **Platform:** Windows x64 only for now (no MSI, ARM64, macOS, or Linux builds in `v0.3.0`).
+- **Git required:** GitOutbox delegates all repository operations to your local Git CLI and existing credential helpers.
+- **Must stay running:** Scheduled deliveries execute while GitOutbox is open (closing the window minimizes it to the system tray by default). Missed schedules after sleep or shutdown follow your configured recovery policy.
+- **Unsigned installer:** Releases are currently unsigned, so Windows SmartScreen may display an unrecognized-app notice on first run.
+- **Updates:** Update checks are manual (triggered from **Settings → About → Check now**); there is no automatic updater yet.
+- **Performance:** Large diffs and snapshot operations run real Git subprocesses on Windows, so latency is bounded by local Git CLI startup time.
+- **Workflow scope:** GitOutbox focuses on staging, committing, and pushing—it does not replace your editor, terminal, merge conflict tool, or pull-request workflow. Whole-file staging only (no hunk/line staging yet).
 
-For details, refer to the [Architecture Guide](docs/architecture.md).
-
----
-
-## 11. Roadmap
-
-* **Near-Term (v0.2.0)**: Enhanced tray worker visual status, post-commit hook bypass toggles, and installer size optimization.
-* **Mid-Term (v0.3.0)**: Pre-execution shell script check gates, multi-branch target queues, and visual git diff split screens.
-* **Long-Term (v0.4.0+)**: Multi-platform releases (macOS and Linux), scheduled background pulls, and a companion CLI.
-
-For the approved product direction and next-release roadmap, see [docs/product/GitOutbox-PRD.md](docs/product/GitOutbox-PRD.md), [docs/product/DECISIONS.md](docs/product/DECISIONS.md), and [docs/product/ROADMAP.md](docs/product/ROADMAP.md). For historical v0.1–v0.2 notes, refer to the [Roadmap Guide](ROADMAP.md).
+See the [User Guide](docs/user-guide.md) and [Git Safety Contract](docs/git-safety.md) for full details.
 
 ---
 
-## 12. FAQ
+## Privacy & Safety
 
-### Does GitOutbox store my credentials or passwords?
-No. GitOutbox uses your local Git CLI configurations and existing system SSH/HTTPS credentials helpers. It never prompts for, stores, or transmits passwords or private keys.
-
-### What happens if I am offline when a scheduled push runs?
-The local commit is created successfully. The push failure is captured, and the item's status transitions to `PushPending`. It will run up to 3 push-only retries using exponential backoff before pausing.
-
-### Where is the SQLite database file stored?
-On Windows, the database file `gitoutbox.db` is located under:
-`%APPDATA%\app.gitoutbox.desktop\gitoutbox.db`
-
-For details, refer to the [Frequently Asked Questions Guide](docs/faq.md).
+- **Local storage:** Repositories stay wherever you keep them. GitOutbox stores its SQLite database, snapshots, backups, and rotating redacted logs under `%APPDATA%\app.gitoutbox.desktop\`.
+- **Non-destructive Git contract:** Exact-path staging only (never `git add .` or `-A`), index verification before committing, branch mismatch pauses, unsafe-operation detection (merge/rebase/cherry-pick/revert/bisect), and no auto-checkout, stash, reset, or force-push.
+- **Network behavior:** GitOutbox uses the network only for explicit Git and release actions:
+  - `git push` when executing scheduled or manual pushes to a remote you configured.
+  - `git ls-remote` when verifying remote branch state or inspecting outgoing commits (falling back to local tracking refs when offline).
+  - A user-triggered HTTPS request to GitHub Releases only when you click **Check now** in **Settings → About**.
+  - No background update polling, no account requirement, no cloud sync, and no telemetry.
+- **Security reporting:** Found a vulnerability? Please report it privately following our [Security Policy](.github/SECURITY.md) rather than opening a public issue.
+- **No absolute claims:** No desktop tool can guarantee perfection in every repository state—keep normal backups and review paused alerts before retrying.
 
 ---
 
-## 13. Contributing
+## Why Contribute?
 
-Contributions are welcome! Please review the coding conventions, safety invariants, and PR guidelines in the [Contributing Guide](CONTRIBUTING.md) before submitting code.
+Because GitOutbox is still young, contributors can meaningfully shape how it works and feels. First-time contributors are very welcome, and non-code contributions are just as valuable as pull requests:
+
+- **Share real workflow feedback:** Found something that took five clicks when it should take two? Tell us.
+- **Report bugs** with steps to reproduce and sanitized diagnostics from **Settings → Diagnostics**.
+- **Test different Git setups** (worktrees, hooks, credential helpers, large repositories, unusual paths) and share edge cases.
+- **Improve docs** wherever an explanation felt unclear, incomplete, or outdated.
+- **Help with UI polish, accessibility, performance, Windows compatibility, or regression tests.**
+
+Start with our [Contributing Guide](.github/CONTRIBUTING.md) or browse [open issues](https://github.com/i-ayushsingh/gitoutbox/issues).
 
 ---
 
-## 14. License
+## Future Direction
 
-This project is licensed under the MIT License. See [LICENSE](LICENSE) for details.
+*Included in `0.3.0` (prepared in this repository):* visual diff review, immutable draft snapshots, independent commit/push scheduling, recurring schedules, recovery history, and hardened Windows packaging.
+
+*Ideas under consideration (not committed dates):* free open-source code signing (e.g., SignPath Foundation), hunk-level staging, macOS/Linux builds, and optional external integrations in a future major release.
+
+---
+
+## License & Acknowledgements
+
+Released under the [MIT License](LICENSE). Built with [Tauri](https://tauri.app/), [React](https://react.dev/), [Rust](https://www.rust-lang.org/), [Tailwind CSS](https://tailwindcss.com/), [Lucide](https://lucide.dev/), and [SQLite](https://sqlite.org/).

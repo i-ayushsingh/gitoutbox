@@ -1,0 +1,151 @@
+name: Release (Windows x64 Draft)
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version (must match manifests, e.g. 0.3.0)"
+        required: true
+        type: string
+      dry_run:
+        description: "Build & validate artifacts without creating a draft GitHub Release"
+        required: false
+        default: false
+        type: boolean
+  push:
+    tags:
+      - "v[0-9]+.[0-9]+.[0-9]+"
+      - "v[0-9]+.[0-9]+.[0-9]+-*"
+
+permissions:
+  contents: read
+
+jobs:
+  build-windows-release:
+    name: Build, Verify & Stage Draft Release (Windows x64)
+    runs-on: windows-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Resolve and validate target version
+        id: meta
+        shell: pwsh
+        run: |
+          if ("${{ github.event_name }}" -eq "workflow_dispatch") {
+            $ver = "${{ inputs.version }}".Trim().TrimStart("v")
+            $tag = "v$ver"
+            $dry = "${{ inputs.dry_run }}"
+          } else {
+            $tag = "${{ github.ref_name }}"
+            $ver = $tag.TrimStart("v")
+            $dry = "false"
+          }
+          if ($ver -notmatch '^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$') {
+            throw "Invalid semantic version: '$ver'"
+          }
+          $isPre = if ($ver -match '-') { "true" } else { "false" }
+          "version=$ver" >> $env:GITHUB_OUTPUT
+          "tag=$tag" >> $env:GITHUB_OUTPUT
+          "dry_run=$dry" >> $env:GITHUB_OUTPUT
+          "prerelease=$isPre" >> $env:GITHUB_OUTPUT
+          Write-Host "Target: $tag (version=$ver, prerelease=$isPre, dry_run=$dry)"
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install locked npm dependencies
+        run: npm ci
+
+      - name: Run frontend checks & audit
+        run: |
+          npm run check
+          npm audit --omit=dev
+
+      - name: Setup Rust (stable MSVC)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ". -> target/production"
+
+      - name: Verify Rust formatting, Clippy & tests
+        run: |
+          cargo fmt --all -- --check
+          cargo clippy --workspace --all-targets --no-deps -- -D warnings
+          cargo test --workspace --no-fail-fast --locked
+
+      - name: Run repository hygiene check
+        shell: pwsh
+        run: powershell -ExecutionPolicy Bypass -File tools/repo-hygiene-check.ps1
+
+      - name: Build, verify & privacy-scan production Windows x64 artifacts
+        shell: pwsh
+        run: |
+          powershell -ExecutionPolicy Bypass -File tools/release-build.ps1 `
+            -Channel production `
+            -ExpectedVersion "${{ steps.meta.outputs.version }}" `
+            -SkipFrontendBuild
+
+      - name: Upload workflow artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: gitoutbox-${{ steps.meta.outputs.version }}-windows-x64
+          path: |
+            release-artifacts/GitOutbox_${{ steps.meta.outputs.version }}_x64-setup.exe
+            release-artifacts/GitOutbox_${{ steps.meta.outputs.version }}_x64-standalone.zip
+            release-artifacts/SHA256SUMS.txt
+          retention-days: 14
+
+      - name: Create Draft GitHub Release (never auto-publishes)
+        if: ${{ steps.meta.outputs.dry_run != 'true' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: |
+          $tag = "${{ steps.meta.outputs.tag }}"
+          $ver = "${{ steps.meta.outputs.version }}"
+          $pre = "${{ steps.meta.outputs.prerelease }}"
+          $sums = Get-Content -LiteralPath "release-artifacts\SHA256SUMS.txt" -Raw
+          $notes = @"
+          ## GitOutbox $tag (Windows x64)
+
+          **Unsigned build:** Windows SmartScreen may show an unrecognized-app warning on first launch. See [Windows SmartScreen Guide](https://github.com/i-ayushsingh/gitoutbox/blob/main/docs/SMARTSCREEN_GUIDE.md).
+
+          **Downloads**
+          - ``GitOutbox_${ver}_x64-setup.exe`` — Per-user Windows installer (recommended)
+          - ``GitOutbox_${ver}_x64-standalone.zip`` — Standalone executable (**not** portable storage; data lives under ``%APPDATA%\app.gitoutbox.desktop\``)
+          - ``SHA256SUMS.txt`` — SHA-256 verification checksums
+
+          ### SHA-256 Checksums
+          ``````text
+          $sums
+          ``````
+
+          Verify locally in PowerShell:
+          ``````powershell
+          Get-FileHash -Algorithm SHA256 .\GitOutbox_${ver}_x64-setup.exe
+          ``````
+          "@
+          $notesFile = Join-Path $env:TEMP "gitoutbox-release-notes.md"
+          [System.IO.File]::WriteAllText($notesFile, $notes, [System.Text.UTF8Encoding]::new($false))
+          $args = @(
+            "release", "create", $tag,
+            "release-artifacts/GitOutbox_${ver}_x64-setup.exe",
+            "release-artifacts/GitOutbox_${ver}_x64-standalone.zip",
+            "release-artifacts/SHA256SUMS.txt",
+            "--title", "GitOutbox $tag",
+            "--notes-file", $notesFile,
+            "--draft"
+          )
+          if ($pre -eq "true") { $args += "--prerelease" }
+          gh @args

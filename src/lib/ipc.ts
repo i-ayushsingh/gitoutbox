@@ -297,6 +297,7 @@ export const api = {
   openAppDataDir: () => invoke<void>("open_app_data_dir"),
 
   openExternalUrl: (url: string) => invoke<void>("open_external_url", { url }),
+  checkForUpdates: () => invoke<UpdateCheckResult>("check_for_updates"),
 
   createDraftSnapshot: (item_id: number) =>
     invoke<DraftSnapshot>("create_draft_snapshot", { item_id }),
@@ -758,6 +759,15 @@ export interface ResolvedOccurrence {
   scheduled_time: number;
   dst_note: string | null;
   dst_explanation: string | null;
+}
+
+export interface UpdateCheckResult {
+  current_version: string;
+  latest_version: string | null;
+  update_available: boolean;
+  release_url: string;
+  status: "up_to_date" | "available" | "error";
+  message: string | null;
 }
 
 export interface DiagnosticsBundle {

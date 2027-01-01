@@ -168,7 +168,7 @@ const TABS: TabDef[] = [
     id: "about",
     label: "About",
     icon: Info,
-    keywords: "version 0.2.2 mit license github issues changelog smartscreen updates",
+    keywords: "version 0.3.0 mit license github issues changelog smartscreen updates",
   },
 ];
 
@@ -808,23 +808,20 @@ export function SettingsView({
     setCheckingUpdate(true);
     setUpdateError(null);
     try {
-      const res = await fetch(
-        "https://api.github.com/repos/i-ayushsingh/gitoutbox/releases/latest",
-        { headers: { Accept: "application/vnd.github+json" } },
-      );
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const data: { tag_name?: string; html_url?: string } = await res.json();
-      const tag = data.tag_name?.trim() ?? "";
-      const url = data.html_url || "https://github.com/i-ayushsingh/gitoutbox/releases/latest";
+      const result = await api.checkForUpdates();
       const label = formatDateTime(Math.floor(Date.now() / 1000), timeFormat);
       setLastChecked(label);
       safeWrite("gitoutbox.last_checked_update", label);
-      if (tag && tag !== "v0.2.2") {
+      if (result.status === "available" && result.latest_version) {
         setUpdateStatus("available");
-        setLatestVersion({ tag, url });
-      } else {
+        setLatestVersion({ tag: result.latest_version, url: result.release_url });
+      } else if (result.status === "up_to_date") {
         setUpdateStatus("up_to_date");
         setLatestVersion(null);
+      } else {
+        setUpdateStatus("error");
+        setLatestVersion(null);
+        setUpdateError(result.message ?? "Unable to check for updates");
       }
     } catch (err) {
       setUpdateStatus("error");
@@ -885,7 +882,7 @@ export function SettingsView({
   const diagnosticSummary = useMemo(() => {
     const lines = [
       "GitOutbox Diagnostics Summary (sanitized)",
-      `App version: 0.2.2`,
+      `App version: 0.3.0`,
       ...(diagnosticsBundle?.sandbox_mode ? ["Environment: Test sandbox (isolated app data)"] : []),
       `Platform: ${typeof navigator !== "undefined" ? navigator.platform : "Windows"}`,
       `Theme: ${theme} | Density: ${density} | Text scale: ${textScale}% | Motion: ${motion} | Time format: ${timeFormat}`,
@@ -1883,7 +1880,7 @@ export function SettingsView({
                         GitOutbox Desktop
                       </div>
                       <div className="mt-0.5 text-[12px] text-[var(--color-secondary)]">
-                        Version <Mono className="text-[var(--color-text)]">0.2.2</Mono> · MIT
+                        Version <Mono className="text-[var(--color-text)]">0.3.0</Mono> · MIT
                         License · Windows
                       </div>
                     </div>

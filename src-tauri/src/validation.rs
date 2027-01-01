@@ -266,7 +266,7 @@ mod tests {
     fn validates_external_urls() {
         assert!(validate_external_url("https://github.com/i-ayushsingh/gitoutbox").is_ok());
         assert!(validate_external_url(
-            "https://github.com/i-ayushsingh/gitoutbox/releases/tag/v0.2.2"
+            "https://github.com/i-ayushsingh/gitoutbox/releases/tag/v0.3.0"
         )
         .is_ok());
         assert!(validate_external_url("http://github.com/i-ayushsingh/gitoutbox").is_err());

@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Documentation & Troubleshooting
+    url: https://github.com/i-ayushsingh/gitoutbox/blob/main/docs/README.md
+    about: Getting started, user guide, Git safety contract, and SmartScreen help.
+  - name: Security Vulnerability (Private)
+    url: https://github.com/i-ayushsingh/gitoutbox/security
+    about: Report security issues privately instead of opening a public issue.

@@ -5,6 +5,36 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.0] - 2027-01-02
+
+A major modernization of GitOutbox's desktop UI, safety architecture, scheduling engine, and Windows packaging. AI integrations, MCP, and CLI tooling are excluded from this release cycle and reserved for a future major update.
+
+### Added
+
+- **Redesigned Desktop Workspace**: Rebuilt navigation and views around Changes, Drafts, Outbox, Activity, Templates, and searchable Settings, with Graphite, OLED, Light, and System themes, offline Geist and JetBrains Mono fonts, density/text-scale controls, and improved keyboard navigation.
+- **Read-Only Diff Viewer**: Inspect tracked, untracked, deleted, and renamed files with bounded, symlink-safe diff inspection directly inside Changes.
+- **Immutable Draft Snapshots**: Capture reviewed file contents at scheduling time so later working-tree edits never silently alter approved queued commits; supports compare, revise, and garbage collection.
+- **Independent Commit & Push Delivery**: Schedule commits and pushes independently, push existing local commits by explicit OID, batch push-at-end deliveries, and check remote state cleanly.
+- **Recurring Local-Time Schedules**: Create daily, weekday, weekly, or custom-day recurring rules with FIFO or pinned draft consumption, DST-aware previews, and sleep/wake monotonic drift detection.
+- **Schema V10 & Safe Migrations**: Atomic `BEGIN IMMEDIATE ... COMMIT` SQLite migrations with verified `VACUUM INTO` pre-migration backups and durable `resolution_source` provenance distinguishing remote verification from manual resolution.
+- **Rotating Local Logs & Diagnostics Export**: Bounded 5 × 2 MB redacted local log files (`%APPDATA%\app.gitoutbox.desktop\logs\`) and sanitized JSON diagnostics bundle export.
+- **Native Packaging & Release Automation**: Tracked production (`app.gitoutbox.desktop`) and Preview (`app.gitoutbox.preview`) NSIS configs, dedicated build directories, standalone ZIP distribution with `SHA256SUMS.txt`, multi-resolution app icon, complete Windows PE metadata, WebView2 `embedBootstrapper`, and draft-only GitHub Actions release workflow.
+
+### Fixed
+
+- **CSP-Safe Manual Update Check**: Moved the user-triggered GitHub Releases check from frontend `fetch` (which production CSP blocked) to a bounded Rust IPC command (`check_for_updates`) with semantic version comparison and validated HTTPS URLs.
+- **Multi-Resolution Application Icon**: Replaced the single `16×16` `icon.ico` with the full 7-resolution (`16–256`) brand icon and improved NSIS sidebar contrast.
+- **Preview & Production Autostart Isolation**: Scoped the Windows HKCU `Run` registry value name by product name (`GitOutbox` vs `GitOutbox Preview`) and added NSIS uninstall hooks to remove only the app's own startup entry.
+- **Build Identity Reporting**: Updated `--gitoutbox-build-info` to report true bundled protocol status (`!tauri::is_dev()`) and validate optional `.json` output paths safely.
+- **Execution & Safety Hardening**: Enforced explicit WebView2 CSP, hardened symlink/junction/LFS/filter guards, batched snapshot capture subprocesses, eliminated redundant Git spawns in diff inspection, stabilized retry/concurrency races, and removed console window flashes.
+
+### Changed
+
+- **Repository Cleanup**: Moved community health files into `.github/`, consolidated user and contributor documentation under `docs/`, archived internal phase reports outside Git tracking, expanded `.gitignore`, and added `tools/repo-hygiene-check.ps1`.
+- **Distribution Formats**: Switched Windows packaging to per-user NSIS (`setup.exe`) + standalone ZIP (`SHA256SUMS.txt`); MSI and ARM64 remain deferred.
+
+---
+
 ## v0.2.2 (2026-11-25)
 
 This release persists scheduler pause state across restarts, keeps the system tray and Settings UI in sync, cleans up Settings links and update options, and incorporates the latest Rust and npm dependency updates.

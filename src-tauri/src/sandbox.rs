@@ -27,10 +27,58 @@ pub fn sandbox_required() -> bool {
     cfg!(feature = "qa-native")
 }
 
-/// Returns `true` when this binary embeds the bundled frontend via `qa-native`.
+/// Returns `true` when this binary embeds the bundled frontend via Tauri's
+/// custom protocol (false in dev server builds). Uses `tauri::is_dev()` rather
+/// than a custom Cargo feature so production `tauri build` artifacts report
+/// accurately.
 #[inline]
 pub fn custom_protocol_enabled() -> bool {
-    cfg!(feature = "qa-native")
+    !tauri::is_dev()
+}
+
+/// Validates optional output path for `--gitoutbox-build-info [out_path]`.
+/// Rejects symlinks/reparse points, non-`.json` extensions, and database filenames.
+pub fn validate_build_info_output_path(dest: &Path) -> AppResult<PathBuf> {
+    let ext = dest
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase());
+    if ext.as_deref() != Some("json") {
+        return Err(AppError::validation(
+            "INVALID_BUILD_INFO_PATH",
+            "Build-info output path must end in .json.",
+            "Pass a dedicated .json output file path.",
+        ));
+    }
+    let lower_name = dest
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if lower_name.ends_with(".db") || lower_name.contains("gitoutbox.db") {
+        return Err(AppError::validation(
+            "UNSAFE_BUILD_INFO_PATH",
+            "Refusing to overwrite a database file.",
+            "Choose a separate .json output file.",
+        ));
+    }
+    if dest.exists() {
+        let meta = std::fs::symlink_metadata(dest).map_err(|e| {
+            AppError::validation(
+                "INVALID_BUILD_INFO_PATH",
+                format!("Cannot inspect build-info output path: {e}"),
+                "Choose a regular writable file path.",
+            )
+        })?;
+        if crate::snapshot_store::is_symlink_or_reparse(&meta) {
+            return Err(AppError::validation(
+                "UNSAFE_BUILD_INFO_PATH",
+                "Refusing to write build info through a symlink or Windows reparse point.",
+                "Choose a regular directory path.",
+            ));
+        }
+    }
+    Ok(dest.to_path_buf())
 }
 
 /// Machine-readable compile-time build identity emitted by `--gitoutbox-build-info`.
@@ -52,12 +100,12 @@ pub fn build_info_json() -> String {
     )
 }
 
-/// Best-effort production app data directory resolved before Tauri initializes
-/// plugins or WebView2, so preflight validation rejects overlapping paths immediately.
-pub fn production_app_data_dir_hint() -> Option<PathBuf> {
+/// Best-effort app data directory resolved before Tauri initializes plugins or
+/// WebView2, so preflight validation rejects overlapping paths immediately.
+pub fn app_data_dir_hint(identifier: &str) -> Option<PathBuf> {
     #[cfg(windows)]
     {
-        std::env::var_os("APPDATA").map(|base| PathBuf::from(base).join(APP_IDENTIFIER))
+        std::env::var_os("APPDATA").map(|base| PathBuf::from(base).join(identifier))
     }
     #[cfg(target_os = "macos")]
     {
@@ -65,21 +113,26 @@ pub fn production_app_data_dir_hint() -> Option<PathBuf> {
             PathBuf::from(home)
                 .join("Library")
                 .join("Application Support")
-                .join(APP_IDENTIFIER)
+                .join(identifier)
         })
     }
     #[cfg(all(not(windows), not(target_os = "macos")))]
     {
         if let Some(xdg) = std::env::var_os("XDG_DATA_HOME").filter(|s| !s.is_empty()) {
-            return Some(PathBuf::from(xdg).join(APP_IDENTIFIER));
+            return Some(PathBuf::from(xdg).join(identifier));
         }
         std::env::var_os("HOME").map(|home| {
             PathBuf::from(home)
                 .join(".local")
                 .join("share")
-                .join(APP_IDENTIFIER)
+                .join(identifier)
         })
     }
+}
+
+/// Best-effort production app data directory hint.
+pub fn production_app_data_dir_hint() -> Option<PathBuf> {
+    app_data_dir_hint(APP_IDENTIFIER)
 }
 
 /// Validates a candidate sandbox directory against production storage boundaries.

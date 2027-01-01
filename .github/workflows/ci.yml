@@ -35,10 +35,10 @@ jobs:
       - name: Test gitoutbox-core (Linux)
         run: cargo test -p gitoutbox-core --no-fail-fast
 
-      - name: Verify no broken Gitlater local links in tracked docs
+      - name: Verify no broken local file URI links in tracked docs
         run: |
-          if grep -rn --exclude-dir=audit --exclude-dir=stabilization "file:///c:/Projects/Gitlater" README.md CONTRIBUTING.md SUPPORT.md SECURITY.md CODE_OF_CONDUCT.md ROADMAP.md AGENTS.md docs/ .github/ 2>/dev/null; then
-            echo "Found broken local file:///c:/Projects/Gitlater links"
+          if grep -rnE "file:///[A-Za-z]:" README.md CHANGELOG.md docs/ .github/ 2>/dev/null; then
+            echo "Found local file URI link"
             exit 1
           fi
 
@@ -86,3 +86,7 @@ jobs:
 
       - name: Test Rust Workspace
         run: cargo test --workspace --no-fail-fast
+
+      - name: Repository Hygiene Check
+        shell: pwsh
+        run: powershell -ExecutionPolicy Bypass -File tools/repo-hygiene-check.ps1
