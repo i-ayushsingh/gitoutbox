@@ -732,14 +732,14 @@ mod tests {
         let out = generate_schedule(&input).unwrap();
         assert_eq!(out.assignments.len(), 5);
         // First 3 on day 1
-        for i in 0..3 {
-            assert!(out.assignments[i].scheduled_time >= day1_start + ts(17, 0));
-            assert!(out.assignments[i].scheduled_time <= day1_start + ts(19, 0));
+        for a in &out.assignments[0..3] {
+            assert!(a.scheduled_time >= day1_start + ts(17, 0));
+            assert!(a.scheduled_time <= day1_start + ts(19, 0));
         }
         // Last 2 on day 2
-        for i in 3..5 {
-            assert!(out.assignments[i].scheduled_time >= day2_start + ts(17, 0));
-            assert!(out.assignments[i].scheduled_time <= day2_start + ts(19, 0));
+        for a in &out.assignments[3..5] {
+            assert!(a.scheduled_time >= day2_start + ts(17, 0));
+            assert!(a.scheduled_time <= day2_start + ts(19, 0));
         }
     }
 
@@ -975,19 +975,19 @@ mod tests {
         let out = generate_schedule(&input).unwrap();
         assert_eq!(out.assignments.len(), 57);
         // Day 1: 18 items
-        for i in 0..18 {
-            assert!(out.assignments[i].scheduled_time >= base + ts(17, 0));
-            assert!(out.assignments[i].scheduled_time <= base + ts(19, 0));
+        for a in &out.assignments[0..18] {
+            assert!(a.scheduled_time >= base + ts(17, 0));
+            assert!(a.scheduled_time <= base + ts(19, 0));
         }
         // Day 2: 20 items
-        for i in 18..38 {
-            assert!(out.assignments[i].scheduled_time >= base + 86400 + ts(17, 0));
-            assert!(out.assignments[i].scheduled_time <= base + 86400 + ts(19, 0));
+        for a in &out.assignments[18..38] {
+            assert!(a.scheduled_time >= base + 86400 + ts(17, 0));
+            assert!(a.scheduled_time <= base + 86400 + ts(19, 0));
         }
         // Day 3: 19 items
-        for i in 38..57 {
-            assert!(out.assignments[i].scheduled_time >= base + 2 * 86400 + ts(17, 0));
-            assert!(out.assignments[i].scheduled_time <= base + 2 * 86400 + ts(19, 0));
+        for a in &out.assignments[38..57] {
+            assert!(a.scheduled_time >= base + 2 * 86400 + ts(17, 0));
+            assert!(a.scheduled_time <= base + 2 * 86400 + ts(19, 0));
         }
     }
 
