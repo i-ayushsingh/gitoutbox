@@ -10,7 +10,7 @@ export const Checkbox = React.forwardRef<
   <CheckboxPrimitive.Root
     ref={ref}
     className={cn(
-      "peer inline-flex size-4 shrink-0 items-center justify-center rounded-[var(--radius-indicator)] border border-[var(--color-border-strong)] bg-[var(--color-canvas)] text-[var(--color-on-action)] transition-[background-color,border-color] duration-[var(--duration-100)] hover:border-[var(--color-accent)] focus-visible:outline-2 focus-visible:outline-[var(--color-focus)] focus-visible:outline-offset-2 disabled:cursor-not-allowed disabled:opacity-50 data-[state=checked]:border-[var(--color-action)] data-[state=checked]:bg-[var(--color-action)] data-[state=indeterminate]:border-[var(--color-action)] data-[state=indeterminate]:bg-[var(--color-action)] cursor-pointer",
+      "peer inline-flex size-4 shrink-0 items-center justify-center rounded-[var(--radius-indicator)] border border-[var(--color-border-strong)] bg-[var(--color-canvas)] text-[var(--color-on-action)] transition-[background-color,border-color,transform] duration-[var(--motion-hover)] active:scale-[0.94] hover:border-[var(--color-accent)] focus-visible:outline-2 focus-visible:outline-[var(--color-focus)] focus-visible:outline-offset-2 disabled:cursor-not-allowed disabled:opacity-50 data-[state=checked]:border-[var(--color-action)] data-[state=checked]:bg-[var(--color-action)] data-[state=indeterminate]:border-[var(--color-action)] data-[state=indeterminate]:bg-[var(--color-action)] cursor-pointer",
       className,
     )}
     {...props}

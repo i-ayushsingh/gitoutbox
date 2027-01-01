@@ -10,7 +10,7 @@ export const Input = React.forwardRef<
     ref={ref}
     type={type}
     className={cn(
-      "h-[var(--size-input)] w-full rounded-[var(--radius-control)] border border-[var(--color-border)] bg-[var(--color-canvas)] px-2.5 text-[13px] text-[var(--color-text)] select-text placeholder:text-[var(--color-tertiary)] transition-[border-color,background-color] duration-[var(--duration-100)] hover:border-[var(--color-border-strong)] focus-visible:border-[var(--color-focus)] focus-visible:outline-2 focus-visible:outline-[var(--color-focus)] focus-visible:outline-offset-1 disabled:cursor-not-allowed disabled:opacity-50",
+      "h-[var(--size-input)] w-full rounded-[var(--radius-control)] border border-[var(--color-border)] bg-[var(--color-canvas)] px-2.5 text-[13px] text-[var(--color-text)] select-text placeholder:text-[var(--color-tertiary)] transition-[border-color,background-color] duration-[var(--motion-hover)] hover:border-[var(--color-border-strong)] focus-visible:border-[var(--color-focus)] focus-visible:outline-2 focus-visible:outline-[var(--color-focus)] focus-visible:outline-offset-1 disabled:cursor-not-allowed disabled:opacity-50",
       className,
     )}
     {...props}
@@ -87,7 +87,7 @@ export const Textarea = React.forwardRef<HTMLTextAreaElement, TextareaProps>(
         ref={setRefs}
         onInput={handleInput}
         className={cn(
-          "w-full rounded-[var(--radius-control)] border border-[var(--color-border)] bg-[var(--color-canvas)] px-2.5 py-2 text-[13px] leading-[1.45] text-[var(--color-text)] select-text placeholder:text-[var(--color-tertiary)] transition-[border-color,background-color] duration-[var(--duration-100)] hover:border-[var(--color-border-strong)] focus-visible:border-[var(--color-focus)] focus-visible:outline-2 focus-visible:outline-[var(--color-focus)] focus-visible:outline-offset-1 disabled:cursor-not-allowed disabled:opacity-50",
+          "w-full rounded-[var(--radius-control)] border border-[var(--color-border)] bg-[var(--color-canvas)] px-2.5 py-2 text-[13px] leading-[1.45] text-[var(--color-text)] select-text placeholder:text-[var(--color-tertiary)] transition-[border-color,background-color] duration-[var(--motion-hover)] hover:border-[var(--color-border-strong)] focus-visible:border-[var(--color-focus)] focus-visible:outline-2 focus-visible:outline-[var(--color-focus)] focus-visible:outline-offset-1 disabled:cursor-not-allowed disabled:opacity-50",
           autoGrow && "resize-none overflow-hidden",
           className,
         )}

@@ -135,17 +135,23 @@ export default function App() {
   });
   const initial = useMemo(() => getInitialView(), []);
   const [repositories, setRepositories] = useState<Repository[]>([]);
+  const [reposLoaded, setReposLoaded] = useState(false);
   const [view, setView] = useState<View>(initial.view);
   const [outboxFilter, setOutboxFilter] = useState<OutboxFilter>(initial.outboxFilter);
   const [repoId, setRepoId] = useState<number | null>(initial.repoId);
   const [activeBranch, setActiveBranch] = useState<string | null>(null);
-  const [queueItems, setQueueItems] = useState<QueueItem[]>([]);
+  const [queueItemsState, setQueueItemsState] = useState<{
+    repoId: number | null;
+    items: QueueItem[];
+  }>({ repoId: null, items: [] });
+  const queueReqRef = useRef(0);
   const [templates, setTemplates] = useState<Template[]>([]);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [addError, setAddError] = useState<string | null>(null);
   const [addNotice, setAddNotice] = useState<string | null>(null);
   const [settingsInitialTab, setSettingsInitialTab] = useState<SettingsTab>("general");
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
+  const [commandPaletteMounted, setCommandPaletteMounted] = useState(false);
   const [toasts, setToasts] = useState<FeedbackToastItem[]>([]);
   const toastIdRef = useRef(1);
   const pushToast = useCallback((message: string, tone: "info" | "success" = "info") => {
@@ -160,6 +166,9 @@ export default function App() {
   const sidebarPanelRef = useRef<PanelImperativeHandle | null>(null);
 
   const [repoToRemove, setRepoToRemove] = useState<RepositoryRemovalImpact | null>(null);
+  const lastRepoToRemoveRef = useRef<RepositoryRemovalImpact | null>(null);
+  if (repoToRemove) lastRepoToRemoveRef.current = repoToRemove;
+  const displayedRepoToRemove = repoToRemove ?? lastRepoToRemoveRef.current;
 
   // Responsive sidebar state
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => readStoredCollapsed());
@@ -241,14 +250,22 @@ export default function App() {
   }, [addNotice]);
 
   const loadQueueItems = useCallback(() => {
+    const reqId = ++queueReqRef.current;
     if (repoId == null) {
-      setQueueItems([]);
+      setQueueItemsState({ repoId: null, items: [] });
       return;
     }
+    const targetRepoId = repoId;
     api
-      .listQueueItems(repoId)
-      .then(setQueueItems)
-      .catch(() => setQueueItems([]));
+      .listQueueItems(targetRepoId)
+      .then((items) => {
+        if (queueReqRef.current !== reqId) return;
+        setQueueItemsState({ repoId: targetRepoId, items });
+      })
+      .catch(() => {
+        if (queueReqRef.current !== reqId) return;
+        setQueueItemsState({ repoId: targetRepoId, items: [] });
+      });
   }, [repoId]);
 
   useEffect(loadQueueItems, [loadQueueItems]);
@@ -258,13 +275,17 @@ export default function App() {
       .listRepositories()
       .then((repos) => {
         setRepositories(repos);
+        setReposLoaded(true);
         if (repoId != null && !repos.some((r) => r.id === repoId)) {
           setRepoId(null);
           setActiveBranch(null);
           setView("outbox");
         }
       })
-      .catch(() => setRepositories([]));
+      .catch(() => {
+        setRepositories([]);
+        setReposLoaded(true);
+      });
   }, [repoId]);
 
   const refreshTemplates = useCallback(() => {
@@ -282,14 +303,18 @@ export default function App() {
       .catch(() => setTodayItems([]));
   }, []);
 
-  const loadAllScheduledItems = useCallback(() => {
-    setOutboxLoading(true);
+  const hasLoadedOutboxRef = useRef(false);
+  const loadAllScheduledItems = useCallback((opts?: { silent?: boolean }) => {
+    if (!opts?.silent && !hasLoadedOutboxRef.current) {
+      setOutboxLoading(true);
+    }
     setOutboxError(null);
     Promise.all([
       api.listAllScheduledItems(),
       api.listDeliveryJobs().catch(() => [] as DeliveryJob[]),
     ])
       .then(([items, jobs]) => {
+        hasLoadedOutboxRef.current = true;
         setAllScheduledItems(items);
         setAllDeliveryJobs(jobs);
         setOutboxLoading(false);
@@ -308,16 +333,12 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (onboarded) {
-      const id = setTimeout(() => {
-        refreshRepos();
-        refreshTemplates();
-        loadTodayItems();
-        loadAllScheduledItems();
-        refreshSchedulerPaused();
-      }, 0);
-      return () => clearTimeout(id);
-    }
+    if (!onboarded) return;
+    refreshRepos();
+    refreshTemplates();
+    loadTodayItems();
+    loadAllScheduledItems();
+    refreshSchedulerPaused();
   }, [
     onboarded,
     refreshRepos,
@@ -327,22 +348,45 @@ export default function App() {
     refreshSchedulerPaused,
   ]);
 
+  // Quietly warm lazy view chunks after startup so navigation never flashes a fallback.
+  useEffect(() => {
+    if (!onboarded) return;
+    const warm = () => {
+      void import("../components/RepoView");
+      void import("../components/SettingsView");
+      void import("../components/TemplatesView");
+      void import("../components/ActivityView");
+      void import("../features/diff-viewer/DiffViewer");
+      void import("../features/composer/BatchCommitBuilder");
+    };
+    const w = window as Window & {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+      cancelIdleCallback?: (id: number) => void;
+    };
+    if (typeof w.requestIdleCallback === "function") {
+      const idleId = w.requestIdleCallback(warm, { timeout: 1500 });
+      return () => w.cancelIdleCallback?.(idleId);
+    }
+    const timerId = window.setTimeout(warm, 350);
+    return () => window.clearTimeout(timerId);
+  }, [onboarded]);
+
   // Phase 5H: subscribe to typed backend invalidation events with burst debouncing.
   useEffect(() => {
     const unsubQueue = subscribeEvent("queue:changed", () => {
       refreshRepos();
-      loadAllScheduledItems();
+      loadAllScheduledItems({ silent: true });
       loadTodayItems();
     });
     const unsubJob = subscribeEvent("job:updated", () => {
-      loadAllScheduledItems();
+      loadAllScheduledItems({ silent: true });
       loadTodayItems();
     });
     const unsubSched = subscribeEvent("scheduler:state", (p) => {
       setSchedulerPaused(p.paused);
     });
     const unsubAct = subscribeEvent("activity:appended", () => {
-      loadAllScheduledItems();
+      loadAllScheduledItems({ silent: true });
     });
     return () => {
       unsubQueue();
@@ -443,7 +487,10 @@ export default function App() {
     onSelectActivity: () => selectGlobalView("activity"),
     onSelectTemplates: () => selectGlobalView("templates"),
     onFocusSearch: focusContextualSearch,
-    onToggleCommandPalette: () => setCommandPaletteOpen((prev) => !prev),
+    onToggleCommandPalette: () => {
+      setCommandPaletteMounted(true);
+      setCommandPaletteOpen((prev) => !prev);
+    },
   });
 
   const openSettingsAt = useCallback(
@@ -481,7 +528,7 @@ export default function App() {
         loadQueueItems();
       }
       loadTodayItems();
-      loadAllScheduledItems();
+      loadAllScheduledItems({ silent: true });
     },
     [repoId, loadQueueItems, loadTodayItems, loadAllScheduledItems],
   );
@@ -553,6 +600,9 @@ export default function App() {
   }
 
   const activeRepo = repoId != null ? (repositories.find((r) => r.id === repoId) ?? null) : null;
+  const activeQueueItems =
+    activeRepo != null && queueItemsState.repoId === activeRepo.id ? queueItemsState.items : [];
+  const waitingForInitialRepo = view === "repo" && repoId != null && !reposLoaded;
 
   const railNode = (collapsed: boolean, onToggle?: () => void) => (
     <LeftRail
@@ -620,113 +670,127 @@ export default function App() {
       )}
 
       <div className="min-h-0 flex-1 overflow-hidden">
-        {view === "repo" && activeRepo ? (
-          <ErrorBoundary
-            scope={activeRepo.name}
-            variant="workspace"
-            onReset={() => selectGlobalView("outbox")}
-          >
-            <Suspense fallback={<LoadingState label="Loading repository…" rows={6} />}>
-              <RepoView
-                key={activeRepo.id}
-                repo={activeRepo}
-                queueItems={queueItems}
-                selected={selected}
-                onSelectionChange={setSelected}
-                onBranchChange={setActiveBranch}
-                onQueueChanged={() => {
-                  loadQueueItems();
-                  loadTodayItems();
-                  loadAllScheduledItems();
-                }}
-                templates={templates}
-                onOpenSettings={() => openSettingsAt("scheduling")}
-              />
-            </Suspense>
-          </ErrorBoundary>
+        {waitingForInitialRepo ? (
+          <div className="h-full p-[var(--workspace-pad)]">
+            <LoadingState label="Restoring repository…" rows={6} />
+          </div>
+        ) : view === "repo" && activeRepo ? (
+          <div key={`repo-${activeRepo.id}`} className="h-full min-h-0 animate-viewEnter">
+            <ErrorBoundary
+              scope={activeRepo.name}
+              variant="workspace"
+              onReset={() => selectGlobalView("outbox")}
+            >
+              <Suspense fallback={<LoadingState label="Loading repository…" rows={6} />}>
+                <RepoView
+                  key={activeRepo.id}
+                  repo={activeRepo}
+                  queueItems={activeQueueItems}
+                  selected={selected}
+                  onSelectionChange={setSelected}
+                  onBranchChange={setActiveBranch}
+                  onQueueChanged={() => {
+                    loadQueueItems();
+                    loadTodayItems();
+                    loadAllScheduledItems({ silent: true });
+                  }}
+                  templates={templates}
+                  onOpenSettings={() => openSettingsAt("scheduling")}
+                />
+              </Suspense>
+            </ErrorBoundary>
+          </div>
         ) : view === "settings" ? (
-          <ErrorBoundary
-            scope="Settings"
-            variant="workspace"
-            onReset={() => selectGlobalView("outbox")}
-          >
-            <Suspense fallback={<LoadingState label="Loading settings…" rows={6} />}>
-              <SettingsView
-                initialTab={settingsInitialTab}
-                repositories={repositories}
-                onSelectRepo={switchToRepo}
-                onRepositoriesChanged={() => {
-                  refreshRepos();
-                  loadTodayItems();
-                  loadAllScheduledItems();
-                }}
-                onReplayOnboarding={handleReplayOnboarding}
-                onNotify={(msg) => pushToast(msg, "success")}
-              />
-            </Suspense>
-          </ErrorBoundary>
+          <div key="settings" className="h-full min-h-0 animate-viewEnter">
+            <ErrorBoundary
+              scope="Settings"
+              variant="workspace"
+              onReset={() => selectGlobalView("outbox")}
+            >
+              <Suspense fallback={<LoadingState label="Loading settings…" rows={6} />}>
+                <SettingsView
+                  initialTab={settingsInitialTab}
+                  repositories={repositories}
+                  onSelectRepo={switchToRepo}
+                  onRepositoriesChanged={() => {
+                    refreshRepos();
+                    loadTodayItems();
+                    loadAllScheduledItems({ silent: true });
+                  }}
+                  onReplayOnboarding={handleReplayOnboarding}
+                  onNotify={(msg) => pushToast(msg, "success")}
+                />
+              </Suspense>
+            </ErrorBoundary>
+          </div>
         ) : view === "templates" ? (
-          <ErrorBoundary
-            scope="Templates"
-            variant="workspace"
-            onReset={() => selectGlobalView("outbox")}
-          >
-            <Suspense fallback={<LoadingState label="Loading templates…" rows={6} />}>
-              <TemplatesView
-                templates={templates}
-                onRefresh={refreshTemplates}
-                onCreate={async (name, template) => {
-                  await api.createTemplate(name, template);
-                }}
-                onUpdate={async (name, template) => {
-                  await api.updateTemplate(name, template);
-                }}
-                onDuplicate={async (sourceName) => {
-                  await api.duplicateTemplate(sourceName);
-                }}
-                onDelete={async (name) => {
-                  await api.deleteTemplate(name);
+          <div key="templates" className="h-full min-h-0 animate-viewEnter">
+            <ErrorBoundary
+              scope="Templates"
+              variant="workspace"
+              onReset={() => selectGlobalView("outbox")}
+            >
+              <Suspense fallback={<LoadingState label="Loading templates…" rows={6} />}>
+                <TemplatesView
+                  templates={templates}
+                  onRefresh={refreshTemplates}
+                  onCreate={async (name, template) => {
+                    await api.createTemplate(name, template);
+                  }}
+                  onUpdate={async (name, template) => {
+                    await api.updateTemplate(name, template);
+                  }}
+                  onDuplicate={async (sourceName) => {
+                    await api.duplicateTemplate(sourceName);
+                  }}
+                  onDelete={async (name) => {
+                    await api.deleteTemplate(name);
+                  }}
+                />
+              </Suspense>
+            </ErrorBoundary>
+          </div>
+        ) : view === "activity" ? (
+          <div key="activity" className="h-full min-h-0 animate-viewEnter">
+            <ErrorBoundary
+              scope="Activity"
+              variant="workspace"
+              onReset={() => selectGlobalView("outbox")}
+            >
+              <Suspense fallback={<LoadingState label="Loading activity…" rows={6} />}>
+                <ActivityView repositories={repositories} onSelectRepo={switchToRepo} />
+              </Suspense>
+            </ErrorBoundary>
+          </div>
+        ) : (
+          <div key="outbox" className="h-full min-h-0 animate-viewEnter">
+            <ErrorBoundary scope="Outbox" variant="workspace">
+              <OutboxView
+                allItems={allScheduledItems}
+                todayItems={todayItems}
+                deliveryJobs={allDeliveryJobs}
+                repositories={repositories}
+                filter={outboxFilter}
+                loading={outboxLoading}
+                error={outboxError}
+                onFilterChange={setOutboxFilter}
+                onAddRepo={addRepository}
+                onOpenRepo={switchToRepo}
+                onRefresh={() => {
+                  loadTodayItems();
+                  loadAllScheduledItems({ silent: true });
+                  refreshSchedulerPaused();
                 }}
               />
-            </Suspense>
-          </ErrorBoundary>
-        ) : view === "activity" ? (
-          <ErrorBoundary
-            scope="Activity"
-            variant="workspace"
-            onReset={() => selectGlobalView("outbox")}
-          >
-            <Suspense fallback={<LoadingState label="Loading activity…" rows={6} />}>
-              <ActivityView repositories={repositories} onSelectRepo={switchToRepo} />
-            </Suspense>
-          </ErrorBoundary>
-        ) : (
-          <ErrorBoundary scope="Outbox" variant="workspace">
-            <OutboxView
-              allItems={allScheduledItems}
-              todayItems={todayItems}
-              deliveryJobs={allDeliveryJobs}
-              repositories={repositories}
-              filter={outboxFilter}
-              loading={outboxLoading}
-              error={outboxError}
-              onFilterChange={setOutboxFilter}
-              onAddRepo={addRepository}
-              onOpenRepo={switchToRepo}
-              onRefresh={() => {
-                loadTodayItems();
-                loadAllScheduledItems();
-                refreshSchedulerPaused();
-              }}
-            />
-          </ErrorBoundary>
+            </ErrorBoundary>
+          </div>
         )}
       </div>
     </main>
   );
 
   return (
-    <div className="flex h-screen w-screen flex-col overflow-hidden bg-[var(--color-canvas)]">
+    <div className="flex h-screen w-screen flex-col overflow-hidden bg-[var(--color-canvas)] animate-appStartup">
       <div className="min-h-0 flex-1 overflow-hidden">
         {isNarrow ? (
           mainContent
@@ -804,6 +868,7 @@ export default function App() {
       <Dialog open={mobileNavOpen} onOpenChange={setMobileNavOpen}>
         <DialogContent
           showClose={false}
+          slide="left"
           className="left-0 top-0 h-screen max-h-screen w-[248px] max-w-[85vw] translate-x-0 translate-y-0 rounded-none border-r border-[var(--color-border)] p-0"
         >
           <DialogTitle className="sr-only">Navigation menu</DialogTitle>
@@ -811,8 +876,8 @@ export default function App() {
         </DialogContent>
       </Dialog>
 
-      {/* Command Palette (Ctrl+K) */}
-      {commandPaletteOpen && (
+      {/* Command Palette (Ctrl+K) — kept mounted after first open so exit animation runs cleanly */}
+      {commandPaletteMounted && (
         <ErrorBoundary
           scope="Command palette"
           variant="workspace"
@@ -831,7 +896,7 @@ export default function App() {
               onRefreshAll={() => {
                 refreshRepos();
                 loadTodayItems();
-                loadAllScheduledItems();
+                loadAllScheduledItems({ silent: true });
                 refreshSchedulerPaused();
                 pushToast("Refreshed repositories and outbox");
               }}
@@ -853,9 +918,9 @@ export default function App() {
       >
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>Remove {repoToRemove?.repository_name}?</AlertDialogTitle>
+            <AlertDialogTitle>Remove {displayedRepoToRemove?.repository_name}?</AlertDialogTitle>
             <AlertDialogDescription asChild>
-              {repoToRemove && (
+              {displayedRepoToRemove && (
                 <div className="space-y-3 text-[12px]">
                   <p>
                     Your local repository folder, Git history, and any snapshot blobs shared with
@@ -865,53 +930,53 @@ export default function App() {
                     <div className="flex justify-between">
                       <dt className="text-[var(--color-tertiary)]">Drafts</dt>
                       <dd className="font-medium text-[var(--color-text)]">
-                        {repoToRemove.draft_count}
+                        {displayedRepoToRemove.draft_count}
                       </dd>
                     </div>
                     <div className="flex justify-between">
                       <dt className="text-[var(--color-tertiary)]">Scheduled</dt>
                       <dd className="font-medium text-[var(--color-text)]">
-                        {repoToRemove.scheduled_count}
+                        {displayedRepoToRemove.scheduled_count}
                       </dd>
                     </div>
                     <div className="flex justify-between">
                       <dt className="text-[var(--color-tertiary)]">Active jobs</dt>
                       <dd className="font-medium text-[var(--color-text)]">
-                        {repoToRemove.active_jobs_count}
+                        {displayedRepoToRemove.active_jobs_count}
                       </dd>
                     </div>
                     <div className="flex justify-between">
                       <dt className="text-[var(--color-tertiary)]">Recurring rules</dt>
                       <dd className="font-medium text-[var(--color-text)]">
-                        {repoToRemove.recurring_rules_count}
+                        {displayedRepoToRemove.recurring_rules_count}
                       </dd>
                     </div>
                     <div className="flex justify-between">
                       <dt className="text-[var(--color-tertiary)]">Snapshots</dt>
                       <dd className="font-medium text-[var(--color-text)]">
-                        {repoToRemove.snapshots_count}
+                        {displayedRepoToRemove.snapshots_count}
                       </dd>
                     </div>
                     <div className="flex justify-between">
                       <dt className="text-[var(--color-tertiary)]">Reclaimable</dt>
                       <dd className="font-medium text-[var(--color-text)]">
-                        {(repoToRemove.reclaimable_snapshot_bytes / 1024).toFixed(1)} KB
+                        {(displayedRepoToRemove.reclaimable_snapshot_bytes / 1024).toFixed(1)} KB
                       </dd>
                     </div>
                     <div className="col-span-2 flex justify-between border-t border-[var(--color-border-subtle)] pt-1.5">
                       <dt className="text-[var(--color-tertiary)]">Referenced snapshot storage</dt>
                       <dd className="font-medium text-[var(--color-text)]">
-                        {(repoToRemove.referenced_snapshot_bytes / 1024).toFixed(1)} KB
+                        {(displayedRepoToRemove.referenced_snapshot_bytes / 1024).toFixed(1)} KB
                       </dd>
                     </div>
                   </dl>
-                  {!repoToRemove.can_remove && (
+                  {!displayedRepoToRemove.can_remove && (
                     <p
                       role="alert"
                       className="rounded-[7px] border border-[color-mix(in_srgb,var(--color-error)_35%,transparent)] bg-[color-mix(in_srgb,var(--color-error)_10%,transparent)] px-3 py-2 text-[11px] text-[var(--color-error)]"
                     >
-                      {repoToRemove.block_reason ||
-                        `Blocked: ${repoToRemove.running_count} running and ${repoToRemove.uncertain_count} uncertain operation(s) must finish or be resolved before removal.`}
+                      {displayedRepoToRemove.block_reason ||
+                        `Blocked: ${displayedRepoToRemove.running_count} running and ${displayedRepoToRemove.uncertain_count} uncertain operation(s) must finish or be resolved before removal.`}
                     </p>
                   )}
                 </div>
@@ -922,7 +987,7 @@ export default function App() {
             <AlertDialogCancel>Cancel</AlertDialogCancel>
             <AlertDialogAction
               variant="destructive"
-              disabled={!repoToRemove?.can_remove}
+              disabled={!displayedRepoToRemove?.can_remove}
               onClick={handleRemoveRepoConfirm}
             >
               Remove

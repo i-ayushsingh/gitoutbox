@@ -1076,14 +1076,14 @@ function DraftInspector({
 
   if (overlay) {
     return (
-      <div className="fixed inset-0 z-40 flex justify-end bg-black/45">
+      <div className="fixed inset-0 z-40 flex justify-end bg-black/45 animate-overlayFade">
         <button
           type="button"
           aria-label="Close inspector backdrop"
           className="h-full flex-1 cursor-default border-0 bg-transparent"
           onClick={onClose}
         />
-        {body}
+        <div className="flex h-full animate-drawerRightEnter">{body}</div>
       </div>
     );
   }

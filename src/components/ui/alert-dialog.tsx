@@ -13,7 +13,10 @@ export const AlertDialogOverlay = React.forwardRef<
 >(({ className, ...props }, ref) => (
   <AlertDialogPrimitive.Overlay
     ref={ref}
-    className={cn("fixed inset-0 z-50 bg-black/55 animate-overlayFade", className)}
+    className={cn(
+      "fixed inset-0 z-50 bg-black/55 data-[state=open]:animate-overlayFade data-[state=closed]:animate-overlayExit data-[state=closed]:pointer-events-none",
+      className,
+    )}
     {...props}
   />
 ));
@@ -28,7 +31,7 @@ export const AlertDialogContent = React.forwardRef<
     <AlertDialogPrimitive.Content
       ref={ref}
       className={cn(
-        "fixed left-1/2 top-1/2 z-50 flex max-h-[85vh] w-[calc(100vw-2rem)] max-w-[400px] -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-[var(--radius-dialog)] bg-[var(--color-surface)] text-[var(--color-text)] focus-visible:outline-none animate-dialogEnter",
+        "fixed left-1/2 top-1/2 z-50 flex max-h-[85vh] w-[calc(100vw-2rem)] max-w-[400px] -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-[var(--radius-dialog)] bg-[var(--color-surface)] text-[var(--color-text)] focus-visible:outline-none data-[state=open]:animate-dialogEnter data-[state=closed]:animate-dialogExit data-[state=closed]:pointer-events-none",
         className,
       )}
       style={{ boxShadow: "var(--shadow-dialog)" }}

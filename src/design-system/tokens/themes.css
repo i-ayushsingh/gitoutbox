@@ -259,6 +259,19 @@
   --duration-280: 280ms;
   --duration-320: 320ms;
 
+  /* Semantic motion roles (Phase 8.5C) */
+  --motion-press: 90ms;
+  --motion-hover: 110ms;
+  --motion-tab: 140ms;
+  --motion-nav: 160ms;
+  --motion-menu-in: 140ms;
+  --motion-menu-exit: 100ms;
+  --motion-tooltip-in: 110ms;
+  --motion-tooltip-exit: 90ms;
+  --motion-dialog-in: 180ms;
+  --motion-panel-in: 200ms;
+  --motion-exit: 130ms;
+
   --ease-standard: cubic-bezier(0.2, 0, 0, 1);
   --ease-enter: cubic-bezier(0.16, 1, 0.3, 1);
   --ease-exit: cubic-bezier(0.4, 0, 1, 1);

@@ -9,7 +9,7 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use crate::git::sanitize;
+use crate::git::{configure_no_window, sanitize};
 
 const PUSH_TIMEOUT: Duration = Duration::from_secs(60);
 const LS_REMOTE_TIMEOUT: Duration = Duration::from_secs(20);
@@ -67,6 +67,7 @@ fn run_git_timeout(
     timeout: Duration,
 ) -> Result<(Option<i32>, String, String), String> {
     let mut cmd = Command::new("git");
+    configure_no_window(&mut cmd);
     cmd.arg("-C").arg(repo_root).args(args);
     cmd.env("GIT_TERMINAL_PROMPT", "0");
     cmd.env("LC_ALL", "C");

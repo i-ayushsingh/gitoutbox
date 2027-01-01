@@ -545,7 +545,7 @@ function NavButton({
       aria-current={active ? "page" : undefined}
       title={collapsed ? undefined : title}
       className={cn(
-        "relative flex h-[var(--size-sidebar-row)] w-full items-center rounded-[var(--radius-control)] border text-[14px] leading-5 font-medium transition-[background-color,border-color,color] duration-[var(--duration-120)] ease-[var(--ease-standard)] cursor-pointer",
+        "relative flex h-[var(--size-sidebar-row)] w-full items-center rounded-[var(--radius-control)] border text-[14px] leading-5 font-medium transition-[background-color,border-color,color,box-shadow,transform] duration-[var(--motion-hover)] ease-[var(--ease-standard)] active:duration-[var(--motion-press)] active:scale-[0.99] cursor-pointer",
         collapsed ? "justify-center px-0" : "gap-2.5 px-2.5 text-left",
         active
           ? "nav-active-pill text-[var(--color-text)]"

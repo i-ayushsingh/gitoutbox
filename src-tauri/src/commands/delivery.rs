@@ -862,33 +862,23 @@ pub async fn list_repo_branches(db: State<'_, Db>, repository_id: i64) -> AppRes
         .get_repository(repository_id)
         .map_err(AppError::from_db_err)?;
     tauri::async_runtime::spawn_blocking(move || {
-        let out = std::process::Command::new("git")
-            .args([
-                "-C",
-                &repo.path,
-                "-c",
-                "core.fsmonitor=false",
-                "-c",
-                "core.pager=cat",
-                "-c",
-                "diff.external=",
-                "for-each-ref",
-                "--format=%(refname:short)",
-                "refs/heads",
-            ])
-            .env("GIT_TERMINAL_PROMPT", "0")
-            .output()
-            .map_err(|e| {
-                AppError::validation(
-                    "BRANCH_LIST_FAILED",
-                    format!("Failed listing branches: {e}"),
-                    "Verify Git is installed and the repository is accessible.",
-                )
-            })?;
-        if !out.status.success() {
+        let out = gitoutbox_core::git::run_git_readonly_bounded(
+            Path::new(&repo.path),
+            &["for-each-ref", "--format=%(refname:short)", "refs/heads"],
+            std::time::Duration::from_secs(15),
+            2 * 1024 * 1024,
+        )
+        .map_err(|e| {
+            AppError::validation(
+                "BRANCH_LIST_FAILED",
+                format!("Failed listing branches: {e}"),
+                "Verify Git is installed and the repository is accessible.",
+            )
+        })?;
+        if !out.success {
             return Err(AppError::validation(
                 "BRANCH_LIST_FAILED",
-                String::from_utf8_lossy(&out.stderr).trim().to_string(),
+                out.stderr.trim().to_string(),
                 "Verify repository integrity.",
             ));
         }

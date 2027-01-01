@@ -26,7 +26,7 @@ export const TabsTrigger = React.forwardRef<
   <TabsPrimitive.Trigger
     ref={ref}
     className={cn(
-      "relative inline-flex h-full items-center gap-1.5 whitespace-nowrap px-2.5 text-[13px] font-medium text-[var(--color-secondary)] transition-colors duration-[var(--duration-100)] hover:text-[var(--color-text)] focus-visible:outline-2 focus-visible:outline-[var(--color-focus)] focus-visible:outline-offset-[-2px] data-[state=active]:text-[var(--color-text)] after:pointer-events-none after:absolute after:inset-x-1 after:bottom-0 after:h-[2px] after:rounded-t after:bg-transparent after:transition-[background-color] after:duration-[var(--duration-150)] data-[state=active]:after:bg-[var(--color-brand)] cursor-pointer",
+      "relative inline-flex h-full items-center gap-1.5 whitespace-nowrap px-2.5 text-[13px] font-medium text-[var(--color-secondary)] transition-colors duration-[var(--motion-tab)] hover:text-[var(--color-text)] focus-visible:outline-2 focus-visible:outline-[var(--color-focus)] focus-visible:outline-offset-[-2px] data-[state=active]:text-[var(--color-text)] after:pointer-events-none after:absolute after:inset-x-1 after:bottom-0 after:h-[2px] after:rounded-t after:bg-transparent after:transition-[background-color,transform] after:duration-[var(--motion-tab)] data-[state=active]:after:bg-[var(--color-brand)] cursor-pointer",
       className,
     )}
     {...props}

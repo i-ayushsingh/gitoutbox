@@ -156,11 +156,53 @@ body {
   color: var(--color-line-number-diff-remove);
 }
 
-/* Restrained motion keyframes */
+/* Restrained motion keyframes (transform & opacity only, zero bounce) */
+@keyframes appStartup {
+  from {
+    opacity: 0.92;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
 @keyframes fadeIn {
   from {
     opacity: 0;
     transform: translateY(3px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes viewEnter {
+  from {
+    opacity: 0;
+    transform: translateY(3px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes tabEnter {
+  from {
+    opacity: 0.8;
+    transform: translateY(2px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes sectionEnter {
+  from {
+    opacity: 0;
+    transform: translateY(2px);
   }
   to {
     opacity: 1;
@@ -179,10 +221,41 @@ body {
   }
 }
 
+@keyframes menuExit {
+  from {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: translateY(2px) scale(0.985);
+  }
+}
+
+@keyframes tooltipEnter {
+  from {
+    opacity: 0;
+    transform: scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes tooltipExit {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+  }
+}
+
 @keyframes dialogEnter {
   from {
     opacity: 0;
-    transform: translateY(6px) scale(0.985);
+    transform: translateY(5px) scale(0.98);
   }
   to {
     opacity: 1;
@@ -190,14 +263,91 @@ body {
   }
 }
 
-@keyframes inspectorEnter {
+@keyframes dialogExit {
   from {
-    opacity: 0.92;
-    transform: translateX(8px);
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: translateY(3px) scale(0.985);
+  }
+}
+
+@keyframes drawerLeftEnter {
+  from {
+    opacity: 0.85;
+    transform: translateX(-16px);
   }
   to {
     opacity: 1;
     transform: translateX(0);
+  }
+}
+
+@keyframes drawerLeftExit {
+  from {
+    opacity: 1;
+    transform: translateX(0);
+  }
+  to {
+    opacity: 0;
+    transform: translateX(-12px);
+  }
+}
+
+@keyframes drawerRightEnter {
+  from {
+    opacity: 0.82;
+    transform: translateX(14px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes drawerRightExit {
+  from {
+    opacity: 1;
+    transform: translateX(0);
+  }
+  to {
+    opacity: 0;
+    transform: translateX(10px);
+  }
+}
+
+@keyframes inspectorEnter {
+  from {
+    opacity: 0.72;
+    transform: translateX(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes toastEnter {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes toastExit {
+  from {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: translateY(4px) scale(0.985);
   }
 }
 
@@ -210,24 +360,93 @@ body {
   }
 }
 
+@keyframes overlayExit {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+  }
+}
+
+.animate-appStartup {
+  animation: appStartup var(--motion-nav) var(--ease-enter) both;
+}
+
 .animate-fadeIn {
-  animation: fadeIn var(--duration-160) var(--ease-enter) forwards;
+  animation: fadeIn var(--motion-nav) var(--ease-enter) both;
+}
+
+.animate-viewEnter {
+  animation: viewEnter var(--motion-nav) var(--ease-enter) both;
+}
+
+.animate-tabEnter {
+  animation: tabEnter var(--motion-tab) var(--ease-enter) both;
+}
+
+.animate-sectionEnter {
+  animation: sectionEnter var(--motion-tab) var(--ease-enter) both;
 }
 
 .animate-menuEnter {
-  animation: menuEnter var(--duration-160) var(--ease-enter) forwards;
+  animation: menuEnter var(--motion-menu-in) var(--ease-enter) both;
+}
+
+.animate-menuExit {
+  animation: menuExit var(--motion-menu-exit) var(--ease-exit) forwards;
+}
+
+.animate-tooltipEnter {
+  animation: tooltipEnter var(--motion-tooltip-in) var(--ease-enter) both;
+}
+
+.animate-tooltipExit {
+  animation: tooltipExit var(--motion-tooltip-exit) var(--ease-exit) forwards;
 }
 
 .animate-dialogEnter {
-  animation: dialogEnter var(--duration-200) var(--ease-enter) forwards;
+  animation: dialogEnter var(--motion-dialog-in) var(--ease-enter) both;
+}
+
+.animate-dialogExit {
+  animation: dialogExit var(--motion-exit) var(--ease-exit) forwards;
+}
+
+.animate-drawerLeftEnter {
+  animation: drawerLeftEnter var(--motion-panel-in) var(--ease-enter) both;
+}
+
+.animate-drawerLeftExit {
+  animation: drawerLeftExit var(--motion-exit) var(--ease-exit) forwards;
+}
+
+.animate-drawerRightEnter {
+  animation: drawerRightEnter var(--motion-panel-in) var(--ease-enter) both;
+}
+
+.animate-drawerRightExit {
+  animation: drawerRightExit var(--motion-exit) var(--ease-exit) forwards;
 }
 
 .animate-inspectorEnter {
-  animation: inspectorEnter var(--duration-200) var(--ease-enter) forwards;
+  animation: inspectorEnter var(--motion-panel-in) var(--ease-enter) both;
+}
+
+.animate-toastEnter {
+  animation: toastEnter var(--motion-dialog-in) var(--ease-enter) both;
+}
+
+.animate-toastExit {
+  animation: toastExit var(--motion-exit) var(--ease-exit) forwards;
 }
 
 .animate-overlayFade {
-  animation: overlayFade var(--duration-140) var(--ease-standard) forwards;
+  animation: overlayFade var(--motion-nav) var(--ease-standard) both;
+}
+
+.animate-overlayExit {
+  animation: overlayExit var(--motion-exit) var(--ease-exit) forwards;
 }
 
 /* Resizable separator visual indicator */

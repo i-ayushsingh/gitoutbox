@@ -48,6 +48,7 @@ export function ComposerDialog({
   branch,
   templates,
   overlay = false,
+  exiting = false,
   onClose,
   onSave,
   onInspectFile,
@@ -61,6 +62,7 @@ export function ComposerDialog({
   templates: Template[];
   /** Renders as slide-over overlay on narrow viewports, inline side panel on wide workspaces. */
   overlay?: boolean;
+  exiting?: boolean;
   onClose: () => void;
   onSave: (
     id: number | null,
@@ -392,14 +394,26 @@ export function ComposerDialog({
 
   if (overlay) {
     return (
-      <div className="fixed inset-0 z-40 flex justify-end bg-black/45">
+      <div
+        className={cn(
+          "fixed inset-0 z-40 flex justify-end bg-black/45",
+          exiting ? "pointer-events-none animate-overlayExit" : "animate-overlayFade",
+        )}
+      >
         <button
           type="button"
           aria-label="Close composer backdrop"
           className="h-full flex-1 cursor-default border-0 bg-transparent"
           onClick={requestClose}
         />
-        {panelBody}
+        <div
+          className={cn(
+            "flex h-full",
+            exiting ? "animate-drawerRightExit" : "animate-drawerRightEnter",
+          )}
+        >
+          {panelBody}
+        </div>
       </div>
     );
   }

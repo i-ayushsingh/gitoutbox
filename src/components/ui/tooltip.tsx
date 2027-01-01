@@ -28,7 +28,7 @@ export const TooltipContent = React.forwardRef<
       ref={ref}
       sideOffset={sideOffset}
       className={cn(
-        "z-50 max-w-xs rounded-[var(--radius-control)] bg-[var(--color-elevated)] px-2 py-1 text-[12px] leading-[18px] text-[var(--color-text)] animate-overlayFade",
+        "z-50 max-w-xs rounded-[var(--radius-control)] bg-[var(--color-elevated)] px-2 py-1 text-[12px] leading-[18px] text-[var(--color-text)] data-[state=delayed-open]:animate-tooltipEnter data-[state=instant-open]:animate-tooltipEnter data-[state=closed]:animate-tooltipExit pointer-events-none",
         className,
       )}
       style={{ boxShadow: "var(--shadow-menu)" }}

@@ -636,7 +636,7 @@ export function OutboxView({
                     aria-selected={active}
                     onClick={() => onFilterChange(opt.id)}
                     className={cn(
-                      "inline-flex h-7 shrink-0 items-center gap-1.5 rounded-[7px] px-3 text-[13px] font-medium transition-[background-color,color,box-shadow] duration-[var(--duration-120)] whitespace-nowrap cursor-pointer",
+                      "inline-flex h-7 shrink-0 items-center gap-1.5 rounded-[7px] px-3 text-[13px] font-medium transition-[background-color,color,box-shadow,transform] duration-[var(--motion-tab)] active:scale-[0.985] whitespace-nowrap cursor-pointer",
                       active
                         ? "bg-[var(--color-control)] text-[var(--color-text)] shadow-[var(--surface-highlight)]"
                         : "text-[var(--color-secondary)] hover:text-[var(--color-text)]",
@@ -688,7 +688,7 @@ export function OutboxView({
                     aria-pressed={viewMode === id}
                     onClick={() => handleViewModeChange(id)}
                     className={cn(
-                      "inline-flex h-6.5 cursor-pointer items-center gap-1 rounded-[6px] px-2 text-[12px] font-medium transition-colors",
+                      "inline-flex h-6.5 cursor-pointer items-center gap-1 rounded-[6px] px-2 text-[12px] font-medium transition-[background-color,color,box-shadow,transform] duration-[var(--motion-tab)] active:scale-[0.98]",
                       viewMode === id
                         ? "bg-[var(--color-control)] text-[var(--color-text)] shadow-[var(--surface-highlight)]"
                         : "text-[var(--color-secondary)] hover:text-[var(--color-text)]",
@@ -777,7 +777,7 @@ export function OutboxView({
           )}
 
           {viewMode === "jobs" && repositories.length > 0 ? (
-            <div className="min-h-0 flex-1 overflow-y-auto p-4">
+            <div key="outbox-jobs" className="min-h-0 flex-1 overflow-y-auto p-4 animate-tabEnter">
               <Suspense fallback={<LoadingState label="Loading delivery jobs…" rows={6} />}>
                 <DeliveryJobsPanel
                   repositoryId={repositories[0].id}
@@ -788,7 +788,7 @@ export function OutboxView({
               </Suspense>
             </div>
           ) : viewMode === "calendar" && !error && !(loading && allItems.length === 0) ? (
-            <div className="min-h-0 flex-1 overflow-hidden">
+            <div key="outbox-calendar" className="min-h-0 flex-1 overflow-hidden animate-tabEnter">
               <Suspense fallback={<LoadingState label="Loading calendar…" rows={6} />}>
                 <OutboxCalendarView
                   items={filteredItems}
@@ -802,16 +802,21 @@ export function OutboxView({
             !error &&
             !(loading && allItems.length === 0) &&
             filteredItems.length > 0 ? (
-            <Suspense fallback={<LoadingState label="Loading list…" rows={6} />}>
-              <OutboxListView
-                items={filteredItems}
-                reposById={repoMap}
-                selectedId={selectedId}
-                onSelect={(id) => setSelectedId(id)}
-              />
-            </Suspense>
+            <div key="outbox-list" className="min-h-0 flex-1 overflow-hidden animate-tabEnter">
+              <Suspense fallback={<LoadingState label="Loading list…" rows={6} />}>
+                <OutboxListView
+                  items={filteredItems}
+                  reposById={repoMap}
+                  selectedId={selectedId}
+                  onSelect={(id) => setSelectedId(id)}
+                />
+              </Suspense>
+            </div>
           ) : (
-            <div className="min-h-0 flex-1 overflow-y-auto px-4 py-3">
+            <div
+              key={`outbox-timeline-${filter}`}
+              className="min-h-0 flex-1 overflow-y-auto px-4 py-3 animate-tabEnter"
+            >
               {error ? (
                 <ErrorState title="Could not load Outbox" message={error} onRetry={onRefresh} />
               ) : loading && allItems.length === 0 ? (
@@ -1002,6 +1007,7 @@ export function OutboxView({
       >
         <DialogContent
           showClose={false}
+          slide="right"
           className="left-auto right-0 top-0 h-screen max-h-screen w-[min(400px,92vw)] translate-x-0 translate-y-0 rounded-none rounded-l-[var(--radius-inspector)] border-l border-[var(--color-border)] bg-transparent p-0 shadow-none"
         >
           <DialogTitle className="sr-only">Delivery details</DialogTitle>

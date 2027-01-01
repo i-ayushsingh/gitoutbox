@@ -768,8 +768,16 @@ impl SnapshotStore {
         let _ = fs::write(&left_tmp, &snap_bytes);
         let _ = fs::write(&right_tmp, &disk_bytes);
 
-        let out = Command::new("git")
+        let mut cmd = Command::new("git");
+        gitoutbox_core::git::configure_no_window(&mut cmd);
+        let out = cmd
             .args([
+                "-c",
+                "core.fsmonitor=false",
+                "-c",
+                "core.pager=cat",
+                "-c",
+                "diff.external=",
                 "-c",
                 "core.autocrlf=false",
                 "diff",
@@ -781,7 +789,10 @@ impl SnapshotStore {
             ])
             .arg(&left_tmp)
             .arg(&right_tmp)
+            .stdin(std::process::Stdio::null())
             .env("GIT_TERMINAL_PROMPT", "0")
+            .env("GIT_OPTIONAL_LOCKS", "0")
+            .env("LC_ALL", "C")
             .output();
 
         let _ = fs::remove_file(&left_tmp);
@@ -905,11 +916,7 @@ pub(crate) fn is_symlink_or_reparse(meta: &fs::Metadata) -> bool {
 
 fn git_readonly_cmd(repo_root: &Path) -> Command {
     let mut cmd = Command::new("git");
-    #[cfg(target_os = "windows")]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
-    }
+    gitoutbox_core::git::configure_no_window(&mut cmd);
     cmd.args([
         "-C",
         &repo_root.to_string_lossy(),

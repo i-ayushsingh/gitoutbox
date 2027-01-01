@@ -16,7 +16,7 @@ export const PopoverContent = React.forwardRef<
       align={align}
       sideOffset={sideOffset}
       className={cn(
-        "z-50 w-72 rounded-[var(--radius-menu)] bg-[var(--color-elevated)] p-3 text-[var(--color-text)] outline-none animate-menuEnter",
+        "z-50 w-72 rounded-[var(--radius-menu)] bg-[var(--color-elevated)] p-3 text-[var(--color-text)] outline-none data-[state=open]:animate-menuEnter data-[state=closed]:animate-menuExit data-[state=closed]:pointer-events-none",
         className,
       )}
       style={{ boxShadow: "var(--shadow-menu)" }}

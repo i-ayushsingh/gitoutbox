@@ -16,7 +16,7 @@ export const DropdownMenuContent = React.forwardRef<
       ref={ref}
       sideOffset={sideOffset}
       className={cn(
-        "z-50 min-w-[180px] overflow-hidden rounded-[var(--radius-menu)] bg-[var(--color-elevated)] p-1 text-[var(--color-text)] animate-menuEnter",
+        "z-50 min-w-[180px] overflow-hidden rounded-[var(--radius-menu)] bg-[var(--color-elevated)] p-1 text-[var(--color-text)] data-[state=open]:animate-menuEnter data-[state=closed]:animate-menuExit data-[state=closed]:pointer-events-none",
         className,
       )}
       style={{ boxShadow: "var(--shadow-menu)" }}

@@ -1,5 +1,6 @@
 import { CheckCircle2, Info, X } from "lucide-react";
-import { useEffect } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { cn } from "../../lib/utils";
 import { IconButton } from "./button";
 
 export interface FeedbackToastItem {
@@ -37,17 +38,36 @@ function ToastRow({
   item: FeedbackToastItem;
   onDismiss: (id: number) => void;
 }) {
-  useEffect(() => {
-    const t = setTimeout(() => onDismiss(item.id), 4000);
-    return () => clearTimeout(t);
+  const [exiting, setExiting] = useState(false);
+  const exitTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const dismissedRef = useRef(false);
+
+  const triggerDismiss = useCallback(() => {
+    if (dismissedRef.current) return;
+    dismissedRef.current = true;
+    setExiting(true);
+    exitTimerRef.current = setTimeout(() => {
+      onDismiss(item.id);
+    }, 130);
   }, [item.id, onDismiss]);
+
+  useEffect(() => {
+    const t = setTimeout(triggerDismiss, 4000);
+    return () => {
+      clearTimeout(t);
+      if (exitTimerRef.current) clearTimeout(exitTimerRef.current);
+    };
+  }, [triggerDismiss]);
 
   const Icon = item.tone === "success" ? CheckCircle2 : Info;
 
   return (
     <div
       role="status"
-      className="pointer-events-auto flex items-center gap-2 rounded-[9px] border border-[var(--color-border)] bg-[var(--color-elevated)] px-3 py-2 text-[12px] text-[var(--color-text)] shadow-[var(--shadow-inspector)]"
+      className={cn(
+        "pointer-events-auto flex items-center gap-2 rounded-[9px] border border-[var(--color-border)] bg-[var(--color-elevated)] px-3 py-2 text-[12px] text-[var(--color-text)] shadow-[var(--shadow-inspector)]",
+        exiting ? "pointer-events-none animate-toastExit" : "animate-toastEnter",
+      )}
     >
       <Icon
         className={
@@ -62,7 +82,7 @@ function ToastRow({
         label="Dismiss notification"
         size="icon-sm"
         className="size-5"
-        onClick={() => onDismiss(item.id)}
+        onClick={triggerDismiss}
       >
         <X className="size-3" aria-hidden="true" />
       </IconButton>

@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use crate::executor::{get_head_hash, get_staged_paths, validate_assigned_path};
-use crate::git::{get_current_branch, is_operation_in_progress, sanitize};
+use crate::git::{configure_no_window, get_current_branch, is_operation_in_progress, sanitize};
 
 /// A verified immutable snapshot file entry ready to materialize into a temp index.
 #[derive(Debug, Clone)]
@@ -58,6 +58,7 @@ pub enum SnapshotCommitError {
 
 fn git_cmd(repo_root: &Path) -> Command {
     let mut cmd = Command::new("git");
+    configure_no_window(&mut cmd);
     cmd.arg("-C").arg(repo_root);
     cmd.env("GIT_TERMINAL_PROMPT", "0");
     cmd

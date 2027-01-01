@@ -50,6 +50,7 @@ type LayoutTier = "narrow" | "medium" | "wide";
 
 export function ScheduleComposer({
   open,
+  exiting = false,
   drafts,
   repositoryId,
   onClose,
@@ -58,6 +59,7 @@ export function ScheduleComposer({
   onDeliveryWorkflowDone,
 }: {
   open: boolean;
+  exiting?: boolean;
   drafts: QueueItem[];
   repositoryId?: number;
   onClose: () => void;
@@ -560,17 +562,25 @@ export function ScheduleComposer({
     setDirty(true);
   };
 
-  if (!open) return null;
+  if (!open && !exiting) return null;
 
   // Actionable local empty state if opened with no valid drafts (never crashes or hides silently).
   if (drafts.length === 0) {
     return (
-      <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4">
+      <div
+        className={cn(
+          "fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4",
+          exiting ? "pointer-events-none animate-overlayExit" : "animate-overlayFade",
+        )}
+      >
         <div
           role="dialog"
           aria-modal="true"
           aria-label="Schedule draft unavailable"
-          className="w-full max-w-md rounded-[var(--radius-dialog)] border border-[var(--color-border)] bg-[var(--color-panel)] p-5 text-[var(--color-text)] shadow-[var(--shadow-inspector)]"
+          className={cn(
+            "w-full max-w-md rounded-[var(--radius-dialog)] border border-[var(--color-border)] bg-[var(--color-panel)] p-5 text-[var(--color-text)] shadow-[var(--shadow-inspector)]",
+            exiting ? "animate-dialogExit" : "animate-dialogEnter",
+          )}
         >
           <div className="flex items-start gap-2.5">
             <AlertTriangle
@@ -1247,7 +1257,12 @@ export function ScheduleComposer({
     const item = orderedDrafts[0] ?? drafts[0];
     if (!item) return null;
     return (
-      <div className="fixed inset-0 z-50 flex justify-end bg-black/50">
+      <div
+        className={cn(
+          "fixed inset-0 z-50 flex justify-end bg-black/50",
+          exiting ? "pointer-events-none animate-overlayExit" : "animate-overlayFade",
+        )}
+      >
         <button
           type="button"
           aria-label="Close scheduler backdrop"
@@ -1257,7 +1272,10 @@ export function ScheduleComposer({
         <aside
           ref={setPanelEl}
           aria-label={isReschedule ? "Reschedule delivery" : "Schedule draft"}
-          className="flex h-full w-full max-w-[460px] flex-col border-l border-[var(--color-border)] bg-[var(--color-inspector)] text-[var(--color-text)] shadow-[var(--shadow-inspector)]"
+          className={cn(
+            "flex h-full w-full max-w-[460px] flex-col border-l border-[var(--color-border)] bg-[var(--color-inspector)] text-[var(--color-text)] shadow-[var(--shadow-inspector)]",
+            exiting ? "animate-drawerRightExit" : "animate-drawerRightEnter",
+          )}
         >
           <div className="flex shrink-0 items-start justify-between gap-2 border-b border-[var(--color-border-subtle)] bg-[var(--color-surface)] px-5 py-3.5">
             <div className="min-w-0">
@@ -1450,13 +1468,21 @@ export function ScheduleComposer({
   );
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
+    <div
+      className={cn(
+        "fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4",
+        exiting ? "pointer-events-none animate-overlayExit" : "animate-overlayFade",
+      )}
+    >
       <div
         ref={setPanelEl}
         role="dialog"
         aria-modal="true"
         aria-label="Multi-draft schedule planner"
-        className="flex h-[min(88vh,780px)] w-full max-w-[1180px] flex-col overflow-hidden rounded-[var(--radius-dialog)] border border-[var(--color-border)] bg-[var(--color-workspace)] shadow-[var(--shadow-inspector)]"
+        className={cn(
+          "flex h-[min(88vh,780px)] w-full max-w-[1180px] flex-col overflow-hidden rounded-[var(--radius-dialog)] border border-[var(--color-border)] bg-[var(--color-workspace)] shadow-[var(--shadow-inspector)]",
+          exiting ? "animate-dialogExit" : "animate-dialogEnter",
+        )}
       >
         {/* Header */}
         <header className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--color-border-subtle)] bg-[var(--color-surface)] px-5 py-3">

@@ -59,6 +59,7 @@ export {
 export { Input, SearchInput, type SearchInputProps, Textarea, type TextareaProps } from "./input";
 export { Mono } from "./mono";
 export { Popover, PopoverAnchor, PopoverContent, PopoverTrigger } from "./popover";
+export { usePresence } from "./presence";
 export { ResizableGroup, ResizableHandle, ResizablePanel } from "./resizable";
 export {
   Select,

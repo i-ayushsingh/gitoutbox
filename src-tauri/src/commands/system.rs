@@ -188,12 +188,10 @@ pub async fn set_app_preferences(
 
 #[cfg(target_os = "windows")]
 fn sync_windows_autostart(enabled: bool) -> Result<(), String> {
-    use std::os::windows::process::CommandExt;
-    const CREATE_NO_WINDOW: u32 = 0x08000000;
     const RUN_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
 
     let mut cmd = std::process::Command::new("reg.exe");
-    cmd.creation_flags(CREATE_NO_WINDOW);
+    gitoutbox_core::git::configure_no_window(&mut cmd);
     if enabled {
         let exe = std::env::current_exe()
             .map_err(|e| format!("Failed to resolve executable path: {e}"))?;

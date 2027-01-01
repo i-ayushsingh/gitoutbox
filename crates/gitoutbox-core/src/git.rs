@@ -100,6 +100,24 @@ pub fn run_git_readonly_bounded(
     run_git_with_limits(Some(cwd), args, timeout, true, Some(max_stdout_bytes))
 }
 
+/// Windows process creation flag that prevents spawning a visible console window
+/// for background console subprocesses while preserving stdio capture and GUI prompts.
+pub const CREATE_NO_WINDOW: u32 = 0x08000000;
+
+/// Configure a `std::process::Command` so background console subprocesses do not
+/// flash a terminal window on Windows. No-op on other platforms.
+pub fn configure_no_window(cmd: &mut Command) {
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = cmd;
+    }
+}
+
 fn run_git_with_limits(
     cwd: Option<&Path>,
     args: &[&str],
@@ -108,11 +126,7 @@ fn run_git_with_limits(
     max_stdout_bytes: Option<usize>,
 ) -> Result<GitOutput, GitError> {
     let mut cmd = Command::new("git");
-    #[cfg(target_os = "windows")]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
-    }
+    configure_no_window(&mut cmd);
     if let Some(dir) = cwd {
         cmd.current_dir(dir);
     }
@@ -670,6 +684,20 @@ mod tests {
             r,
             Err(GitError::NotAWorkTree(_)) | Err(GitError::CommandFailed { .. })
         ));
+    }
+
+    #[test]
+    fn configure_no_window_preserves_git_output() {
+        assert_eq!(CREATE_NO_WINDOW, 0x08000000);
+        let mut cmd = Command::new("git");
+        configure_no_window(&mut cmd);
+        let out = cmd.arg("--version").output().expect("git --version");
+        assert!(out.status.success());
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            stdout.to_lowercase().contains("git version"),
+            "unexpected stdout: {stdout}"
+        );
     }
 
     #[test]

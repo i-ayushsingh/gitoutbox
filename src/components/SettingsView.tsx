@@ -995,7 +995,7 @@ export function SettingsView({
                     aria-current={active ? "page" : undefined}
                     onClick={() => setActiveTab(id)}
                     className={cn(
-                      "flex h-8 w-full cursor-pointer items-center gap-2.5 rounded-[var(--radius-control)] border px-2.5 text-left text-[13px] font-medium transition-colors",
+                      "flex h-8 w-full cursor-pointer items-center gap-2.5 rounded-[var(--radius-control)] border px-2.5 text-left text-[13px] font-medium transition-[background-color,border-color,color,box-shadow,transform] duration-[var(--motion-tab)] active:scale-[0.99]",
                       active
                         ? "nav-active-pill text-[var(--color-text)]"
                         : "border-transparent text-[var(--color-secondary)] hover:bg-[var(--color-hover)] hover:text-[var(--color-text)]",
@@ -1019,7 +1019,7 @@ export function SettingsView({
 
         {/* Settings Detail Region */}
         <div className="min-w-0 flex-1 overflow-y-auto p-5 sm:p-6">
-          <div className="mx-auto max-w-[680px] space-y-6 pb-8">
+          <div key={activeTab} className="mx-auto max-w-[680px] space-y-6 pb-8 animate-tabEnter">
             {activeTab === "general" && (
               <>
                 <SettingsHeader

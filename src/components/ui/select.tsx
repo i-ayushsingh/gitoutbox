@@ -37,7 +37,7 @@ export const SelectContent = React.forwardRef<
       position={position}
       sideOffset={4}
       className={cn(
-        "z-50 max-h-72 min-w-[var(--radix-select-trigger-width)] overflow-hidden rounded-[var(--radius-menu)] bg-[var(--color-elevated)] text-[var(--color-text)] animate-menuEnter",
+        "z-50 max-h-72 min-w-[var(--radix-select-trigger-width)] overflow-hidden rounded-[var(--radius-menu)] bg-[var(--color-elevated)] text-[var(--color-text)] data-[state=open]:animate-menuEnter data-[state=closed]:animate-menuExit data-[state=closed]:pointer-events-none",
         className,
       )}
       style={{ boxShadow: "var(--shadow-menu)" }}

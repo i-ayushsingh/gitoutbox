@@ -202,12 +202,14 @@ export function ActivityView({
     [timeFormat],
   );
 
+  const hasLoadedRef = useRef(false);
   const load = useCallback(() => {
-    setLoading(true);
+    if (!hasLoadedRef.current) setLoading(true);
     setError(null);
     api
       .listActivityEvents(300)
       .then((list) => {
+        hasLoadedRef.current = true;
         setEvents(list);
         setLoading(false);
       })
@@ -776,14 +778,14 @@ export function ActivityView({
       </div>
 
       {inspected && !isWide && (
-        <div className="fixed inset-0 z-40 flex justify-end bg-black/45">
+        <div className="fixed inset-0 z-40 flex justify-end bg-black/45 animate-overlayFade">
           <button
             type="button"
             aria-label="Close inspector backdrop"
             className="h-full flex-1 cursor-default border-0 bg-transparent"
             onClick={() => setInspectedId(null)}
           />
-          {inspectorPanel}
+          <div className="flex h-full animate-drawerRightEnter">{inspectorPanel}</div>
         </div>
       )}
     </div>
